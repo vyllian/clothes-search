@@ -1,0 +1,76 @@
+# Main configuration file.
+# Any value can be overridden with an environment variable:
+#   CS_<SECTION>__<KEY>, e.g. CS_DEVICE=cuda, CS_QDRANT__URL=http://qdrant:6333, CS_API__API_KEY=...
+# Path to an alternative YAML file: CS_CONFIG_FILE.
+
+# "auto" picks CUDA when available, otherwise CPU.
+device: auto
+
+detector:
+  enabled: true
+  # YOLOv8s-seg trained on DeepFashion2 (13 clothing classes, no footwear).
+  weights_path: models/deepfashion2_yolov8s-seg.pt
+  conf_threshold: 0.35
+  iou_threshold: 0.5
+  image_size: 640
+  # Which item to use when several are detected: max_confidence | largest_area
+  selection_policy: max_confidence
+  # Background fill for pixels outside the mask (RGB).
+  background_color: [255, 255, 255]
+  # Extra pixels around the item bounding box (fraction of the box size).
+  crop_padding: 0.05
+  # Pad the crop to a square before embedding so that center-crop in the
+  # embedding preprocessing does not cut off long items (dresses, trousers).
+  pad_to_square: true
+
+embedding:
+  # Any OpenCLIP model id. Alternatives:
+  #   hf-hub:Marqo/marqo-fashionCLIP          (fallback model)
+  #   ViT-B-16 + pretrained: openai           (baseline, no detector)
+  model_name: hf-hub:Marqo/marqo-fashionSigLIP
+  pretrained: null
+  batch_size: 16
+
+qdrant:
+  url: http://localhost:6333
+  api_key: null
+  collection: products
+  timeout_s: 10
+  hnsw:
+    # null = Qdrant defaults (m=16, ef_construct=100)
+    m: null
+    ef_construct: null
+    # null = Qdrant default ef at search time
+    search_ef: null
+
+search:
+  default_k: 10
+  max_k: 100
+  # Fields allowed in `filters` and indexed in Qdrant payload.
+  # type: keyword | float | integer | bool
+  filter_fields:
+    category: keyword
+    color: keyword
+    brand: keyword
+    price: float
+    material: keyword
+    style: keyword
+    source_dataset: keyword
+    synthetic: bool
+
+api:
+  # Required for admin operations (POST/PUT/DELETE products, catalog import).
+  # Set via CS_API__API_KEY in production; empty value disables admin endpoints.
+  api_key: ""
+  max_file_size_mb: 10
+  # Protection against decompression bombs.
+  max_image_pixels: 40000000
+
+catalog:
+  data_dir: data
+  seed: 42
+  # Out of scope per requirements (small accessories / jewellery).
+  excluded_categories: [bag, jewelry, jewellery, accessories, accessory]
+
+logging:
+  level: INFO

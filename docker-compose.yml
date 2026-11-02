@@ -1,0 +1,32 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: clothes-search-qdrant
+    ports:
+      - "6333:6333"   # REST
+      - "6334:6334"   # gRPC
+    volumes:
+      # Named volume: Qdrant storage is not reliable on Windows bind mounts.
+      - qdrant_storage:/qdrant/storage
+    restart: unless-stopped
+
+  api:
+    build: .
+    container_name: clothes-search-api
+    depends_on:
+      - qdrant
+    ports:
+      - "8000:8000"
+    environment:
+      CS_QDRANT__URL: http://qdrant:6333
+      CS_DEVICE: cpu
+      CS_API__API_KEY: ${CS_API__API_KEY:-}
+      HF_HOME: /cache/hf
+    volumes:
+      - ./models:/app/models:ro       # D2: model weights, read-only
+      - ./data:/app/data               # datasets / test queries
+      - ./.cache/hf:/cache/hf          # Hugging Face cache (embedding model)
+    restart: unless-stopped
+
+volumes:
+  qdrant_storage:

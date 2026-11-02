@@ -1,0 +1,52 @@
+[project]
+name = "clothes-search"
+version = "0.1.0"
+description = "Prototype of visual clothing search based on multimodal embeddings (YOLOv8-seg + Marqo-FashionSigLIP + Qdrant)"
+readme = "README.md"
+requires-python = "==3.11.*"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "python-multipart>=0.0.9",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "pyyaml>=6.0",
+    "numpy>=1.26,<2.3",
+    "pillow>=10.3",
+    "torch>=2.3",
+    "torchvision>=0.18",
+    "ultralytics>=8.3,<8.4",
+    "open_clip_torch>=2.26",
+    "huggingface_hub>=0.24",
+    "qdrant-client>=1.12",
+    "pyarrow>=16.0",
+    "pandas>=2.2",
+    "tqdm>=4.66",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "httpx>=0.27",
+]
+
+# CPU-only PyTorch wheels by default (much smaller than CUDA builds).
+# For GPU indexing, install the CUDA build of torch manually into the same venv.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "integration: requires running Qdrant and downloaded model weights",
+]
+addopts = "-m 'not integration'"

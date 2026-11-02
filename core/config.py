@@ -1,0 +1,133 @@
+"""Application configuration: YAML file + environment variable overrides."""
+
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from pydantic import BaseModel, Field
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_FILE = PROJECT_ROOT / "config" / "settings.yaml"
+
+FieldType = Literal["keyword", "float", "integer", "bool"]
+
+
+class DetectorSettings(BaseModel):
+    enabled: bool = True
+    weights_path: str = "models/deepfashion2_yolov8s-seg.pt"
+    conf_threshold: float = Field(0.35, ge=0.0, le=1.0)
+    iou_threshold: float = Field(0.5, ge=0.0, le=1.0)
+    image_size: int = 640
+    selection_policy: Literal["max_confidence", "largest_area"] = "max_confidence"
+    background_color: tuple[int, int, int] = (255, 255, 255)
+    crop_padding: float = Field(0.05, ge=0.0, le=1.0)
+    pad_to_square: bool = True
+
+
+class EmbeddingSettings(BaseModel):
+    model_name: str = "hf-hub:Marqo/marqo-fashionSigLIP"
+    pretrained: str | None = None
+    batch_size: int = Field(16, ge=1)
+
+
+class HnswSettings(BaseModel):
+    m: int | None = None
+    ef_construct: int | None = None
+    search_ef: int | None = None
+
+
+class QdrantSettings(BaseModel):
+    url: str = "http://localhost:6333"
+    api_key: str | None = None
+    collection: str = "products"
+    timeout_s: int = 10
+    hnsw: HnswSettings = HnswSettings()
+
+
+class SearchSettings(BaseModel):
+    default_k: int = Field(10, ge=1)
+    max_k: int = Field(100, ge=1)
+    filter_fields: dict[str, FieldType] = Field(
+        default_factory=lambda: {"category": "keyword", "color": "keyword", "brand": "keyword", "price": "float"}
+    )
+
+
+class ApiSettings(BaseModel):
+    api_key: str = ""
+    max_file_size_mb: float = Field(10, gt=0)
+    max_image_pixels: int = Field(40_000_000, gt=0)
+
+
+class CatalogSettings(BaseModel):
+    data_dir: str = "data"
+    seed: int = 42
+    excluded_categories: list[str] = Field(default_factory=list)
+
+
+class LoggingSettings(BaseModel):
+    level: str = "INFO"
+
+
+class _YamlSource(PydanticBaseSettingsSource):
+    """Reads the YAML config file (lowest priority after defaults)."""
+
+    def __init__(self, settings_cls: type[BaseSettings], path: Path):
+        super().__init__(settings_cls)
+        self._data: dict[str, Any] = {}
+        if path.is_file():
+            with path.open(encoding="utf-8") as f:
+                self._data = yaml.safe_load(f) or {}
+
+    def get_field_value(self, field, field_name):  # pragma: no cover - not used
+        return self._data.get(field_name), field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        return self._data
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="CS_", env_nested_delimiter="__", extra="ignore")
+
+    device: str = "auto"
+    detector: DetectorSettings = DetectorSettings()
+    embedding: EmbeddingSettings = EmbeddingSettings()
+    qdrant: QdrantSettings = QdrantSettings()
+    search: SearchSettings = SearchSettings()
+    api: ApiSettings = ApiSettings()
+    catalog: CatalogSettings = CatalogSettings()
+    logging: LoggingSettings = LoggingSettings()
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        config_file = Path(os.environ.get("CS_CONFIG_FILE", DEFAULT_CONFIG_FILE))
+        # Priority: explicit init args > env vars > YAML > defaults.
+        return init_settings, env_settings, _YamlSource(settings_cls, config_file)
+
+    def resolve_path(self, path: str) -> Path:
+        """Resolves a path from config relative to the project root."""
+        p = Path(path)
+        return p if p.is_absolute() else PROJECT_ROOT / p
+
+    def resolve_device(self) -> str:
+        if self.device != "auto":
+            return self.device
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

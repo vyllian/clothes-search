@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.cache/
+.env
+
+# Large artifacts: weights, datasets, results
+models/*
+!models/README.md
+data/*
+!data/README.md
+results/*
+!results/.gitkeep
