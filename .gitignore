@@ -12,3 +12,8 @@ data/*
 !data/README.md
 results/*
 !results/.gitkeep
+
+# Never commit weights anywhere in the repo
+*.pt
+*.onnx
+*.safetensors
