@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image
 
-from core.config import DetectorSettings
+from core.categories import category_group, normalize_category
+from core.config import PROJECT_ROOT, DetectorSettings
+
+# Keep Ultralytics settings inside the project instead of the user profile.
+os.environ.setdefault("YOLO_CONFIG_DIR", str(PROJECT_ROOT / ".cache" / "ultralytics"))
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +27,11 @@ class Detection:
     class_id: int
     class_name: str
     mask: np.ndarray | None = field(default=None, repr=False)  # bool HxW, original resolution
+
+    @property
+    def category(self) -> str:
+        """Detector class mapped to the canonical catalog vocabulary."""
+        return normalize_category(self.class_name)
 
     @property
     def area(self) -> float:
@@ -77,13 +87,24 @@ class ClothingDetector:
         return detections
 
 
-def select_detection(detections: list[Detection], policy: str) -> Detection | None:
-    """Chooses the item to embed when several are detected."""
-    if not detections:
+def select_detection(detections: list[Detection], policy: str, category_hint: str | None = None) -> Detection | None:
+    """Chooses the item to embed when several are detected.
+
+    With a category hint (known product category in the catalog, or a category filter in a query)
+    only compatible detections are considered: same canonical category first, then the same body
+    zone (e.g. "long_sleeved_outwear" for a coat). Returns None if nothing is compatible.
+    """
+    candidates = detections
+    if category_hint:
+        hint = normalize_category(category_hint)
+        exact = [d for d in detections if d.category == hint]
+        group = category_group(hint)
+        candidates = exact or ([d for d in detections if group and category_group(d.category) == group])
+    if not candidates:
         return None
     if policy == "largest_area":
-        return max(detections, key=lambda d: d.area)
-    return max(detections, key=lambda d: d.confidence)
+        return max(candidates, key=lambda d: d.area)
+    return max(candidates, key=lambda d: d.confidence)
 
 
 def match_detection(detections: list[Detection], box: Box) -> Detection | None:

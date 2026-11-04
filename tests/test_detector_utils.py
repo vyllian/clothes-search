@@ -81,6 +81,20 @@ def test_select_detection_policies():
     assert select_detection([], "max_confidence") is None
 
 
+def _cls_det(class_name, conf):
+    return Detection(box=(0, 0, 5, 5), confidence=conf, class_id=0, class_name=class_name)
+
+
+def test_select_detection_with_category_hint():
+    trousers, shirt, outwear = _cls_det("trousers", 0.9), _cls_det("long_sleeved_shirt", 0.5), _cls_det("long_sleeved_outwear", 0.6)
+    dets = [trousers, shirt, outwear]
+    assert select_detection(dets, "max_confidence") is trousers
+    assert select_detection(dets, "max_confidence", "blouse") is outwear  # same body zone, most confident
+    assert select_detection(dets, "max_confidence", "shirt") is shirt  # exact category wins
+    assert select_detection(dets, "max_confidence", "jacket") is outwear
+    assert select_detection(dets, "max_confidence", "shoes") is None  # nothing compatible
+
+
 def test_match_detection_requires_overlap():
     a, b = _det((0, 0, 10, 10), 0.9), _det((50, 50, 90, 90), 0.5)
     assert match_detection([a, b], (52, 50, 90, 92)) is b

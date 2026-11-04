@@ -69,8 +69,8 @@ api:
 catalog:
   data_dir: data
   seed: 42
-  # Out of scope per requirements (small accessories / jewellery).
-  excluded_categories: [bag, jewelry, jewellery, accessories, accessory]
+  # Out of scope per requirements (bags, small accessories, jewellery) – after category normalization.
+  excluded_categories: [bag, jewelry, glasses, watch, umbrella, belt, tie, glove, hair accessory, other]
 
 logging:
   level: INFO

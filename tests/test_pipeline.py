@@ -86,6 +86,28 @@ def test_detector_can_be_bypassed_for_full_image_baseline():
     assert p.embedder.seen_sizes == [(200, 100)]
 
 
+def test_category_hint_selects_compatible_item():
+    trousers = det((0, 0, 20, 10), 0.9)
+    trousers.class_name = "trousers"
+    shirt = det((100, 50, 140, 90), 0.5)
+    shirt.class_name = "long_sleeved_shirt"
+    p = make_pipeline([trousers, shirt])
+    res = p.process(IMAGE, category_hint="blouse")
+    assert res.detection.used_class == "long_sleeved_shirt"
+    assert res.detection.category_hint_matched is True
+
+
+def test_category_hint_without_compatible_item_uses_full_image():
+    trousers = det((0, 0, 20, 10), 0.9)
+    trousers.class_name = "trousers"
+    p = make_pipeline([trousers])
+    res = p.process(IMAGE, category_hint="shoes")
+    assert res.detection.found is True
+    assert res.detection.used_box is None
+    assert res.detection.category_hint_matched is False
+    assert p.embedder.seen_sizes == [(200, 100)]
+
+
 def test_batch_matches_single_processing():
     p = make_pipeline([det((100, 50, 140, 90), 0.8)])
     single = p.process(IMAGE).vector
