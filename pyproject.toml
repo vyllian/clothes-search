@@ -50,3 +50,4 @@ markers = [
     "integration: requires running Qdrant and downloaded model weights",
 ]
 addopts = "-m 'not integration'"
+filterwarnings = ["ignore:Payload indexes have no effect:UserWarning"]

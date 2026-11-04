@@ -1,0 +1,138 @@
+"""Search module: query vector + filter condition -> ranked list of catalog products.
+
+Filters are applied *inside* the HNSW search (Qdrant filtered search), restricting the search
+space C_phi, not post-filtering the top-K. Results are grouped by product (a product may have
+several catalog images), ordered by descending dot-product similarity.
+
+Filter format (simple JSON):
+    {"category": "dress", "color": ["black", "red"], "price": {"lte": 100}, "synthetic": false}
+  - scalar          -> exact match
+  - list of values  -> match any (keyword / integer fields)
+  - {gt,gte,lt,lte} -> range (float / integer fields)
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+import numpy as np
+from qdrant_client import QdrantClient, models
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
+
+from core.config import Settings
+
+logger = logging.getLogger(__name__)
+
+RANGE_KEYS = {"gt", "gte", "lt", "lte"}
+# Internal payload fields not returned as product metadata.
+_INTERNAL_FIELDS = {"product_id", "image_index", "embedding_model"}
+
+
+class FilterError(ValueError):
+    """Invalid filter expression (-> HTTP 400)."""
+
+
+class SearchUnavailableError(RuntimeError):
+    """Vector database is unreachable (-> HTTP 503)."""
+
+
+def _check_scalar(field: str, ftype: str, value) -> None:
+    ok = {
+        "keyword": isinstance(value, str),
+        "bool": isinstance(value, bool),
+        "integer": isinstance(value, int) and not isinstance(value, bool),
+        "float": isinstance(value, (int, float)) and not isinstance(value, bool),
+    }[ftype]
+    if not ok:
+        raise FilterError(f"Invalid value for '{field}' ({ftype}): {value!r}")
+
+
+def _condition(field: str, ftype: str, value) -> models.FieldCondition:
+    if isinstance(value, dict):
+        if ftype not in ("float", "integer"):
+            raise FilterError(f"Range filter is only allowed for numeric fields, '{field}' is {ftype}")
+        unknown = set(value) - RANGE_KEYS
+        if unknown or not value:
+            raise FilterError(f"Range for '{field}' must use keys {sorted(RANGE_KEYS)}, got {sorted(value)}")
+        for v in value.values():
+            _check_scalar(field, "float", v)
+        return models.FieldCondition(key=field, range=models.Range(**{k: float(v) for k, v in value.items()}))
+
+    if isinstance(value, list):
+        if not value:
+            raise FilterError(f"Empty list for '{field}'")
+        if ftype not in ("keyword", "integer"):
+            raise FilterError(f"List filter is only allowed for keyword/integer fields, '{field}' is {ftype}")
+        for v in value:
+            _check_scalar(field, ftype, v)
+        return models.FieldCondition(key=field, match=models.MatchAny(any=list(value)))
+
+    _check_scalar(field, ftype, value)
+    if ftype == "float":
+        return models.FieldCondition(key=field, range=models.Range(gte=float(value), lte=float(value)))
+    return models.FieldCondition(key=field, match=models.MatchValue(value=value))
+
+
+def build_filter(filters: dict | None, allowed_fields: dict[str, str]) -> models.Filter | None:
+    """Translates the simple JSON filter into a Qdrant filter (all conditions AND-ed)."""
+    if not filters:
+        return None
+    if not isinstance(filters, dict):
+        raise FilterError("Filters must be a JSON object")
+    must = []
+    for field, value in filters.items():
+        if field not in allowed_fields:
+            raise FilterError(f"Filtering by '{field}' is not allowed. Allowed fields: {sorted(allowed_fields)}")
+        must.append(_condition(field, allowed_fields[field], value))
+    return models.Filter(must=must)
+
+
+@dataclass
+class SearchHit:
+    product_id: str
+    score: float
+    metadata: dict
+
+    def as_dict(self) -> dict:
+        return {"product_id": self.product_id, "score": round(self.score, 6), "metadata": self.metadata}
+
+
+class Searcher:
+    def __init__(self, client: QdrantClient, settings: Settings):
+        self.client = client
+        self.settings = settings
+        self.collection = settings.qdrant.collection
+
+    def search(self, vector: np.ndarray, k: int, filters: dict | None = None) -> list[SearchHit]:
+        """Top-k distinct products by similarity among products matching `filters`."""
+        flt = build_filter(filters, self.settings.search.filter_fields)
+        ef = self.settings.qdrant.hnsw.search_ef
+        try:
+            groups = self.client.query_points_groups(
+                self.collection,
+                query=np.asarray(vector, dtype=np.float32).tolist(),
+                group_by="product_id",
+                group_size=1,
+                limit=k,
+                query_filter=flt,
+                search_params=models.SearchParams(hnsw_ef=ef) if ef else None,
+                with_payload=True,
+            ).groups
+        except (ResponseHandlingException, UnexpectedResponse, ConnectionError, OSError) as e:
+            raise SearchUnavailableError(f"Qdrant unavailable: {e}") from e
+
+        hits = []
+        for g in groups:
+            best = g.hits[0]
+            payload = best.payload or {}
+            meta = {key: v for key, v in payload.items() if key not in _INTERNAL_FIELDS}
+            hits.append(SearchHit(product_id=str(g.id), score=float(best.score), metadata=meta))
+        hits.sort(key=lambda h: h.score, reverse=True)
+        return hits
+
+    def is_available(self) -> bool:
+        try:
+            return self.client.collection_exists(self.collection)
+        except Exception:  # noqa: BLE001
+            return False
