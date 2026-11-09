@@ -65,6 +65,14 @@ api:
   max_file_size_mb: 10
   # Protection against decompression bombs.
   max_image_pixels: 40000000
+  # Longer side of uploaded photos after downscaling (boxes in responses refer to this size).
+  max_image_side: 1600
+  max_images_per_product: 10
+  # Two-step search: POST /detect returns image_id + detected items, POST /search uses them.
+  # Kept in memory of a single API process.
+  detection_cache_ttl_s: 600
+  detection_cache_max_items: 256
+  thumbnail_size: 160
 
 catalog:
   data_dir: data

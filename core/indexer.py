@@ -130,5 +130,12 @@ class Indexer:
     def update_payload(self, product_id: str, metadata: dict) -> None:
         self.client.set_payload(self.collection, payload=metadata, points=self._product_filter(product_id), wait=True)
 
+    def delete_payload_keys(self, product_id: str, keys: list[str]) -> None:
+        if keys:
+            self.client.delete_payload(self.collection, keys=keys, points=self._product_filter(product_id), wait=True)
+
+    def collection_exists(self) -> bool:
+        return self.client.collection_exists(self.collection)
+
     def count(self) -> int:
         return self.client.count(self.collection, exact=True).count

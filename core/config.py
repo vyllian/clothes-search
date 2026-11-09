@@ -61,6 +61,18 @@ class ApiSettings(BaseModel):
     api_key: str = ""
     max_file_size_mb: float = Field(10, gt=0)
     max_image_pixels: int = Field(40_000_000, gt=0)
+    # Uploaded photos are downscaled to this longer side before processing; boxes returned by the
+    # API refer to the processed image (`image_size` in POST /detect).
+    max_image_side: int = Field(1600, ge=224)
+    max_images_per_product: int = Field(10, ge=1)
+    # Two-step flow (/detect -> /search): uploaded photo + detections kept in memory.
+    detection_cache_ttl_s: int = Field(600, ge=1)
+    detection_cache_max_items: int = Field(256, ge=1)
+    thumbnail_size: int = Field(160, ge=16)
+
+    @property
+    def max_file_bytes(self) -> int:
+        return int(self.max_file_size_mb * 1024 * 1024)
 
 
 class CatalogSettings(BaseModel):

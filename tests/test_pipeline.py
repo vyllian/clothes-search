@@ -35,7 +35,7 @@ def det(box, conf, shape=(100, 200)):
     mask = np.zeros(shape, dtype=bool)
     x1, y1, x2, y2 = box
     mask[y1:y2, x1:x2] = True
-    return Detection(box=box, confidence=conf, class_id=1, class_name=f"c{conf}", mask=mask)
+    return Detection(box=box, confidence=conf, class_id=1, class_name="jacket", mask=mask)
 
 
 def make_pipeline(detections):
@@ -114,3 +114,13 @@ def test_batch_matches_single_processing():
     batch = p.process_batch([IMAGE, IMAGE])
     assert len(batch) == 2
     assert np.allclose(batch[0].vector, single)
+
+
+def test_out_of_scope_detections_are_dropped():
+    bag = det((100, 50, 140, 90), 0.99)
+    bag.class_name = "bag, wallet"
+    coat = det((0, 0, 20, 10), 0.4)
+    p = make_pipeline([bag, coat])
+    res = p.process(IMAGE)
+    assert res.detection.classes == ["jacket"]
+    assert res.detection.used_box == [0.0, 0.0, 20.0, 10.0]

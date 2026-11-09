@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 
 from PIL import Image
@@ -96,6 +97,7 @@ def ingest_products(
     use_category_hint: bool = True,
     total: int | None = None,
     progress: bool = True,
+    model_lock: AbstractContextManager | None = None,
 ) -> IngestReport:
     """Indexes products image by image in batches. Errors are collected, not raised.
 
@@ -125,10 +127,13 @@ def ingest_products(
 
         if loaded:
             try:
-                results = pipeline.process_batch(
-                    [img for _, _, img in loaded],
-                    category_hints=[p.metadata.get("category") for p, _, _ in loaded] if use_category_hint else None,
-                )
+                # The lock serializes model inference with concurrent API requests (per batch,
+                # so a long import does not block searches for its whole duration).
+                with model_lock or nullcontext():
+                    results = pipeline.process_batch(
+                        [img for _, _, img in loaded],
+                        category_hints=[p.metadata.get("category") for p, _, _ in loaded] if use_category_hint else None,
+                    )
                 items = [
                     IndexItem(p.product_id, i, r.vector, build_payload(p.metadata, r, p.product_id, pipeline, seed, add_synthetic))
                     for (p, i, _), r in zip(loaded, results)

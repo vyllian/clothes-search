@@ -76,3 +76,20 @@ def test_exif_orientation_applied():
     exif[0x0112] = 6  # rotate 90 CW
     out = load_image(encode(img, "JPEG", exif=exif), MAX_BYTES, MAX_PIXELS)
     assert out.size == (20, 40)
+
+
+def test_limit_size_downscales_long_side_only_when_needed():
+    from core.image_io import limit_size
+
+    big = Image.new("RGB", (4000, 3000))
+    out = limit_size(big, 1600)
+    assert out.size == (1600, 1200)
+    small = Image.new("RGB", (800, 600))
+    assert limit_size(small, 1600) is small
+
+
+def test_large_jpeg_decoded_with_size_limit():
+    data = encode(Image.new("RGB", (3000, 2000), (10, 200, 10)), "JPEG")
+    out = load_image(data, max_bytes=10_000_000, max_pixels=MAX_PIXELS * 10, max_side=800)
+    assert max(out.size) == 800
+    assert out.size == (800, 533)

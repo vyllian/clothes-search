@@ -37,7 +37,7 @@ class SearchUnavailableError(RuntimeError):
     """Vector database is unreachable (-> HTTP 503)."""
 
 
-def _check_scalar(field: str, ftype: str, value) -> None:
+def check_value(field: str, ftype: str, value) -> None:
     ok = {
         "keyword": isinstance(value, str),
         "bool": isinstance(value, bool),
@@ -56,7 +56,7 @@ def _condition(field: str, ftype: str, value) -> models.FieldCondition:
         if unknown or not value:
             raise FilterError(f"Range for '{field}' must use keys {sorted(RANGE_KEYS)}, got {sorted(value)}")
         for v in value.values():
-            _check_scalar(field, "float", v)
+            check_value(field, "float", v)
         return models.FieldCondition(key=field, range=models.Range(**{k: float(v) for k, v in value.items()}))
 
     if isinstance(value, list):
@@ -65,10 +65,10 @@ def _condition(field: str, ftype: str, value) -> models.FieldCondition:
         if ftype not in ("keyword", "integer"):
             raise FilterError(f"List filter is only allowed for keyword/integer fields, '{field}' is {ftype}")
         for v in value:
-            _check_scalar(field, ftype, v)
+            check_value(field, ftype, v)
         return models.FieldCondition(key=field, match=models.MatchAny(any=list(value)))
 
-    _check_scalar(field, ftype, value)
+    check_value(field, ftype, value)
     if ftype == "float":
         return models.FieldCondition(key=field, range=models.Range(gte=float(value), lte=float(value)))
     return models.FieldCondition(key=field, match=models.MatchValue(value=value))

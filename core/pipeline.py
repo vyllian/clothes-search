@@ -82,6 +82,32 @@ class VisionPipeline:
     def dim(self) -> int:
         return self.embedder.dim
 
+    def detect(self, image: Image.Image, timer: StageTimer | None = None) -> list[Detection]:
+        """Runs the detector only (step 1 of the two-step flow). Empty list if the detector is disabled.
+
+        Items outside the system scope (bags, glasses, belts, ... – `catalog.excluded_categories`)
+        are dropped, so they are never offered to the user nor embedded instead of a garment.
+        """
+        if self.detector is None:
+            return []
+        timer = timer or StageTimer()
+        with timer.stage("detection"):
+            detections = self.detector.detect(image)
+        excluded = {c.lower() for c in self.settings.catalog.excluded_categories}
+        return [d for d in detections if d.category not in excluded]
+
+    def extract(self, image: Image.Image, detection: Detection) -> Image.Image:
+        """Cut-out of one detected item, exactly as it would be embedded."""
+        cfg = self.settings.detector
+        return extract_item(
+            image,
+            detection.box,
+            detection.mask,
+            background_color=tuple(cfg.background_color),
+            padding=cfg.crop_padding,
+            pad_to_square=cfg.pad_to_square,
+        )
+
     def prepare(
         self,
         image: Image.Image,
@@ -89,20 +115,24 @@ class VisionPipeline:
         use_detector: bool = True,
         timer: StageTimer | None = None,
         category_hint: str | None = None,
+        detections: list[Detection] | None = None,
+        item_index: int | None = None,
+        full_image: bool = False,
     ) -> tuple[Image.Image, DetectionInfo]:
         """Detection + item extraction. Returns the image to embed and detection info.
 
-        Item choice: explicit `box` > detection compatible with `category_hint` > selection policy.
+        Item choice, in priority order:
+          `full_image` (user chose "whole photo") > `item_index` (user picked a detected item)
+          > explicit `box` > detection compatible with `category_hint` > selection policy.
+        `detections` may be passed in (cached from step 1) to skip running the detector again.
         If a hint is given but no compatible item is found, the full image is used rather than
         a wrong item (e.g. trousers on a blouse product photo).
         """
         timer = timer or StageTimer()
         cfg = self.settings.detector
 
-        detections: list[Detection] = []
-        if use_detector and self.detector is not None:
-            with timer.stage("detection"):
-                detections = self.detector.detect(image)
+        if detections is None:
+            detections = self.detect(image, timer) if use_detector else []
 
         info = DetectionInfo(
             found=bool(detections),
@@ -111,7 +141,14 @@ class VisionPipeline:
         )
 
         chosen: Detection | None
-        if box is not None:
+        if full_image:
+            return image, info
+        if item_index is not None:
+            if not 0 <= item_index < len(detections):
+                raise IndexError(f"item_index {item_index} out of range (0..{len(detections) - 1})")
+            chosen = detections[item_index]
+            target_box, target_mask = chosen.box, chosen.mask
+        elif box is not None:
             # Client explicitly selected a region: prefer a matching detection (to reuse its mask).
             chosen = match_detection(detections, box)
             target_box, target_mask = (chosen.box, chosen.mask) if chosen else (box, None)
@@ -144,9 +181,21 @@ class VisionPipeline:
         box: Box | None = None,
         use_detector: bool = True,
         category_hint: str | None = None,
+        detections: list[Detection] | None = None,
+        item_index: int | None = None,
+        full_image: bool = False,
     ) -> PipelineResult:
         timer = StageTimer()
-        item, info = self.prepare(image, box=box, use_detector=use_detector, timer=timer, category_hint=category_hint)
+        item, info = self.prepare(
+            image,
+            box=box,
+            use_detector=use_detector,
+            timer=timer,
+            category_hint=category_hint,
+            detections=detections,
+            item_index=item_index,
+            full_image=full_image,
+        )
         with timer.stage("embedding"):
             vector = self.embedder.embed_one(item)
         return PipelineResult(vector=vector, detection=info, timings=timer.as_dict(), item=item)
