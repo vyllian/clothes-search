@@ -42,10 +42,17 @@ qdrant:
     ef_construct: null
     # null = Qdrant default ef at search time
     search_ef: null
+    # null = Qdrant defaults: segments under 10 MB are searched exactly (full scan) and HNSW is
+    # built only for segments over 20 MB, i.e. small catalogs (< ~20k images) use exact search.
+    # Set both to 10 (the minimum) to force HNSW on a small catalog.
+    full_scan_threshold_kb: null
+    indexing_threshold_kb: null
 
 search:
   default_k: 10
   max_k: 100
+  # Points fetched per requested product (products may have several images); doubled if needed.
+  oversampling: 5
   # Fields allowed in `filters` and indexed in Qdrant payload.
   # type: keyword | float | integer | bool
   filter_fields:

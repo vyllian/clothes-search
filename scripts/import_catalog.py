@@ -13,6 +13,7 @@ Usage:
   uv run python -m scripts.import_catalog download
   uv run python -m scripts.import_catalog prepare [--noise-limit N]
   uv run python -m scripts.import_catalog index [--recreate] [--skip-existing] [--limit N]
+  uv run python -m scripts.import_catalog clone --source products --target products_hnsw
 """
 
 from __future__ import annotations
@@ -65,6 +66,45 @@ def cmd_index(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_clone(args: argparse.Namespace) -> None:
+    """Copies an indexed collection (vectors + payload) into a new one with forced HNSW indexing.
+
+    With Qdrant defaults a catalog of ~10k images is searched exactly (segments are below the
+    HNSW thresholds); the clone lets the evaluation measure the effect of approximate search.
+    """
+    from qdrant_client import models
+
+    from core.indexer import create_client
+
+    settings = get_settings()
+    client = create_client(settings)
+    src = client.get_collection(args.source)
+    if client.collection_exists(args.target):
+        client.delete_collection(args.target)
+    client.create_collection(
+        args.target,
+        vectors_config=models.VectorParams(size=src.config.params.vectors.size, distance=models.Distance.DOT),
+        hnsw_config=models.HnswConfigDiff(full_scan_threshold=10),  # minimum allowed (KB)
+        optimizers_config=models.OptimizersConfigDiff(indexing_threshold=10),
+    )
+    for field, schema in (src.payload_schema or {}).items():
+        client.create_payload_index(args.target, field, field_schema=schema.data_type, wait=True)
+    offset, copied = None, 0
+    while True:
+        points, offset = client.scroll(args.source, limit=1000, offset=offset, with_payload=True, with_vectors=True)
+        if points:
+            client.upsert(args.target, points=[models.PointStruct(id=p.id, vector=p.vector, payload=p.payload) for p in points])
+            copied += len(points)
+        if offset is None:
+            break
+    while True:
+        info = client.get_collection(args.target)
+        if info.status == models.CollectionStatus.GREEN and (info.indexed_vectors_count or 0) >= copied:
+            break
+        time.sleep(2)
+    logger.info("Cloned %d points %s -> %s (HNSW indexed: %d)", copied, args.source, args.target, info.indexed_vectors_count)
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=get_settings().logging.level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -76,12 +116,17 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--recreate", action="store_true", help="drop and re-create the collection")
     p.add_argument("--skip-existing", action="store_true", help="skip images already in the collection")
     p.add_argument("--limit", type=int, default=None, help="index only the first N products")
+    p = sub.add_parser("clone", help="copy a collection into one with forced HNSW indexing")
+    p.add_argument("--source", default="products")
+    p.add_argument("--target", default="products_hnsw")
     args = parser.parse_args(argv)
 
     if args.cmd == "download":
         lookbench.download()
     elif args.cmd == "prepare":
         lookbench.prepare(args.noise_limit)
+    elif args.cmd == "clone":
+        cmd_clone(args)
     else:
         cmd_index(args)
 

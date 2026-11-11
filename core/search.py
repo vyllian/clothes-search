@@ -105,31 +105,40 @@ class Searcher:
         self.collection = settings.qdrant.collection
 
     def search(self, vector: np.ndarray, k: int, filters: dict | None = None) -> list[SearchHit]:
-        """Top-k distinct products by similarity among products matching `filters`."""
+        """Top-k distinct products by similarity among products matching `filters`.
+
+        Points (images) are fetched with oversampling and grouped by product here, keeping each
+        product's best image. Qdrant's built-in `query_points_groups` was not used: in our tests it
+        returned different orderings for the same query vector, which breaks reproducibility.
+        """
         flt = build_filter(filters, self.settings.search.filter_fields)
         ef = self.settings.qdrant.hnsw.search_ef
-        try:
-            groups = self.client.query_points_groups(
-                self.collection,
-                query=np.asarray(vector, dtype=np.float32).tolist(),
-                group_by="product_id",
-                group_size=1,
-                limit=k,
-                query_filter=flt,
-                search_params=models.SearchParams(hnsw_ef=ef) if ef else None,
-                with_payload=True,
-            ).groups
-        except (ResponseHandlingException, UnexpectedResponse, ConnectionError, OSError) as e:
-            raise SearchUnavailableError(f"Qdrant unavailable: {e}") from e
+        query = np.asarray(vector, dtype=np.float32).tolist()
+        limit = k * self.settings.search.oversampling
+        while True:
+            try:
+                points = self.client.query_points(
+                    self.collection,
+                    query=query,
+                    limit=limit,
+                    query_filter=flt,
+                    search_params=models.SearchParams(hnsw_ef=max(ef, limit)) if ef else None,
+                    with_payload=True,
+                ).points
+            except (ResponseHandlingException, UnexpectedResponse, ConnectionError, OSError) as e:
+                raise SearchUnavailableError(f"Qdrant unavailable: {e}") from e
 
-        hits = []
-        for g in groups:
-            best = g.hits[0]
-            payload = best.payload or {}
-            meta = {key: v for key, v in payload.items() if key not in _INTERNAL_FIELDS}
-            hits.append(SearchHit(product_id=str(g.id), score=float(best.score), metadata=meta))
-        hits.sort(key=lambda h: h.score, reverse=True)
-        return hits
+            hits: dict[str, SearchHit] = {}
+            for p in points:  # sorted by score, descending
+                payload = p.payload or {}
+                pid = str(payload.get("product_id", p.id))
+                if pid not in hits:
+                    meta = {key: v for key, v in payload.items() if key not in _INTERNAL_FIELDS}
+                    hits[pid] = SearchHit(product_id=pid, score=float(p.score), metadata=meta)
+            # Enough distinct products, or the (filtered) collection is exhausted.
+            if len(hits) >= k or len(points) < limit:
+                return list(hits.values())[:k]
+            limit *= 2
 
     def is_available(self) -> bool:
         try:

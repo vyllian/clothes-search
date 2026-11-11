@@ -72,13 +72,22 @@ class Indexer:
                 )
         else:
             hnsw = self.settings.qdrant.hnsw
-            hnsw_kwargs = {k: v for k, v in {"m": hnsw.m, "ef_construct": hnsw.ef_construct}.items() if v is not None}
+            hnsw_kwargs = {
+                k: v
+                for k, v in {"m": hnsw.m, "ef_construct": hnsw.ef_construct, "full_scan_threshold": hnsw.full_scan_threshold_kb}.items()
+                if v is not None
+            }
             self.client.create_collection(
                 self.collection,
                 vectors_config=models.VectorParams(size=dim, distance=models.Distance.DOT),
                 hnsw_config=models.HnswConfigDiff(**hnsw_kwargs) if hnsw_kwargs else None,
+                optimizers_config=(
+                    models.OptimizersConfigDiff(indexing_threshold=hnsw.indexing_threshold_kb)
+                    if hnsw.indexing_threshold_kb is not None else None
+                ),
             )
-            logger.info("Created collection %s (dim=%d, DOT, hnsw=%s)", self.collection, dim, hnsw_kwargs or "default")
+            logger.info("Created collection %s (dim=%d, DOT, hnsw=%s, indexing_threshold=%s)", self.collection, dim,
+                        hnsw_kwargs or "default", hnsw.indexing_threshold_kb or "default")
 
         self._ensure_payload_indexes()
 

@@ -39,6 +39,10 @@ class HnswSettings(BaseModel):
     m: int | None = None
     ef_construct: int | None = None
     search_ef: int | None = None
+    # Segments smaller than this (KB of vectors) are searched by full scan (Qdrant default 10000).
+    full_scan_threshold_kb: int | None = None
+    # HNSW is built for segments larger than this (KB of vectors) (Qdrant default 20000).
+    indexing_threshold_kb: int | None = None
 
 
 class QdrantSettings(BaseModel):
@@ -52,6 +56,8 @@ class QdrantSettings(BaseModel):
 class SearchSettings(BaseModel):
     default_k: int = Field(10, ge=1)
     max_k: int = Field(100, ge=1)
+    # Points fetched per requested product (a product may have several images); doubled if needed.
+    oversampling: int = Field(5, ge=1)
     filter_fields: dict[str, FieldType] = Field(
         default_factory=lambda: {"category": "keyword", "color": "keyword", "brand": "keyword", "price": "float"}
     )

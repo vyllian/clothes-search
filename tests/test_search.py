@@ -70,3 +70,22 @@ def test_unreachable_qdrant_raises_unavailable():
     with pytest.raises(SearchUnavailableError):
         s.search(unit([1, 0, 0]), k=1)
     assert s.is_available() is False
+
+
+def test_product_with_many_images_does_not_crowd_out_others():
+    settings = Settings(qdrant={"collection": "test_crowd"}, search={"oversampling": 1})
+    client = QdrantClient(":memory:")
+    idx = Indexer(client, settings)
+    idx.ensure_collection(dim=3)
+    # 12 near-identical images of one product rank above everything else
+    idx.upsert([IndexItem("many", i, unit([1, 0.001 * i, 0]), {}) for i in range(12)])
+    idx.upsert([IndexItem(f"other-{i}", 0, unit([0.5, 0.5, 0.1 * i]), {}) for i in range(3)])
+    hits = Searcher(client, settings).search(unit([1, 0, 0]), k=3)
+    assert [h.product_id for h in hits][0] == "many"
+    assert len({h.product_id for h in hits}) == 3
+
+
+def test_search_is_deterministic(searcher):
+    q = unit([0.7, 0.3, 0.1])
+    first = [(h.product_id, h.score) for h in searcher.search(q, k=4)]
+    assert all([(h.product_id, h.score) for h in searcher.search(q, k=4)] == first for _ in range(5))
