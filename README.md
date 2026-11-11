@@ -6,14 +6,15 @@ with background removal, embedded with Marqo-FashionSigLIP, and matched against 
 catalog in Qdrant (HNSW, dot product on L2-normalized vectors) with optional metadata filters.
 The store is simulated: the catalog is built from the public LookBench dataset.
 
-> Status: stages 1–5 done (pipeline, catalog import, filtered search, REST API). Evaluation (stage 6) — in progress.
+> Status: stages 1–6 done (pipeline, catalog import, filtered search, REST API, evaluation and benchmarks).
+> Web UI (PoC) — planned.
 
 ## Layout
 
 ```
 api/        REST API (FastAPI): routes, validation, errors, API-key security, detection cache
 core/       config, image_io, categories, detector, embedder, pipeline, catalog, ingest, indexer, search, lookbench
-scripts/    import_catalog (evaluate, benchmark – stage 6)
+scripts/    import_catalog, evaluate (retrieval quality), benchmark (API latency, scale), environment
 tests/      unit tests (fake models, in-memory Qdrant) and an integration test
 config/     settings.yaml (overridable via CS_* env vars)
 models/     model weights (git-ignored)
@@ -95,6 +96,62 @@ Errors are JSON `{"error": "...", "detail": "..."}`: 400 invalid input, 401 API 
 409 product exists, 503 Qdrant unavailable. Uploaded photos are downscaled to 1600 px (longer side);
 boxes in responses refer to `image_size` returned by `/detect`.
 
+## Evaluation and benchmarks
+
+```powershell
+# comparison collections (only needed for the comparison systems, ~45-55 min each)
+$env:CS_EMBEDDING__MODEL_NAME="ViT-B-16"; $env:CS_EMBEDDING__PRETRAINED="openai"; $env:CS_DETECTOR__ENABLED="false"
+$env:CS_QDRANT__COLLECTION="products_clip_b16"; uv run python -m scripts.import_catalog index --recreate
+# (new terminal) user detector
+$env:CS_DETECTOR__WEIGHTS_PATH="models/user_yolo_seg/best.pt"; $env:CS_QDRANT__COLLECTION="products_userseg"
+uv run python -m scripts.import_catalog index --recreate
+uv run python -m scripts.import_catalog clone --source products --target products_hnsw   # forced HNSW
+
+uv run python -m scripts.evaluate --check-repro 100     # -> results/eval/ (report.md, metrics.csv/json, per_query.csv)
+uv run python -m scripts.benchmark api                  # API must be running -> results/benchmark/api_report.md
+uv run python -m scripts.benchmark scale --n 200000     # synthetic vectors -> results/benchmark/scale_200000.md
+```
+
+`evaluate` runs every system on all 886 LookBench street-photo queries (seed 42, K = 10) in the modes
+`auto` (detector picks the item), `user_choice` (two-step flow, simulated choice of the target item),
+`gt_box` (annotated box, upper bound for the detector) and `full_image`; `--systems` / `--limit` narrow it.
+
+Results on this laptop (Ryzen 5 7430U, CPU only), catalog 7 267 products / 9 391 images incl. 6 361 distractors:
+
+| System | Mode | Top-1 | R@5 [95% CI] | R@10 | mAP@10 |
+|---|---|---|---|---|---|
+| FashionSigLIP + YOLOv8s-seg DF2 | auto | 20.5 | 31.3 [27.9–34.2] | 34.9 | 0.253 |
+| FashionSigLIP + YOLOv8s-seg DF2 | user_choice | 34.0 | **54.0** [50.6–57.1] | 59.9 | 0.428 |
+| FashionSigLIP + YOLOv8s-seg DF2 | gt_box | 36.0 | 57.1 [53.6–60.2] | 63.5 | 0.454 |
+| FashionSigLIP, no detector | full_image | 26.1 | 46.3 [42.9–49.7] | 54.4 | 0.349 |
+| same, forced HNSW | user_choice | 34.1 | 54.0 [50.6–57.0] | 59.9 | 0.428 |
+| FashionSigLIP + YOLOv8n-seg Fashionpedia | user_choice | 32.1 | 50.9 [47.7–54.3] | 56.1 | 0.400 |
+| CLIP ViT-B/16 (baseline), no detector | full_image | 16.6 | 29.6 [26.6–32.6] | 33.6 | 0.221 |
+
+- The target Recall@5 ≥ 0.70 is **not met** on LookBench (street photo -> studio product photo with
+  6 361 distractors); even the annotated box gives 0.571, so the limit is the cross-domain embedding,
+  not the detector. The sample was not tuned.
+- The two-step flow improves R@5 by +22.7 pp over the automatic item choice.
+- Approximate search (HNSW) loses nothing measurable against exact search.
+- Reproducibility: a repeated run of 100 queries gives 0.00% difference (requirement ±5%).
+- API (100 requests, original photos up to 20 MP): one-step `/search` mean 447 ms, p95 645 ms;
+  two-step total mean 471 ms (requirement ≤ 2 s).
+
+Qdrant scale (`benchmark scale`, HNSW with Qdrant defaults, sequential queries, search only):
+
+| Vectors | Filter | mean, ms | p95, ms | ANN recall@10 vs exact |
+|---|---|---|---|---|
+| 1M, real embeddings + noise | none | 9.1 | 9.2 | 1.000 |
+| 1M, real embeddings + noise | category (100k match) | 6.7 | 8.1 | 1.000 |
+| 1M, real embeddings + noise | category + color + price (14k match) | 8.7 | 10.6 | 0.910 (0.960 with `hnsw_ef` 256) |
+| 200k, uniform random (worst case) | none | 6.5 | 7.0 | 0.296 (0.568 with `hnsw_ef` 256) |
+| 200k, uniform random (worst case) | category | 6.2 | 6.9 | 0.944 (0.994 with `hnsw_ef` 256) |
+
+At 1M vectors (d = 768) upload + indexing took ~11 min on the laptop (raw vectors 3.07 GB, estimated RAM ≈ 4.6 GB); search stays
+around 10 ms, i.e. a negligible part of the ~0.45 s request. The "real embeddings + noise" vectors are
+~100 noisy copies of each of the 9 391 catalog vectors, so their recall is optimistic; uniform random
+vectors are the pessimistic bound.
+
 ## Tests
 
 ```powershell
@@ -118,3 +175,5 @@ Changing the embedding model requires re-indexing into a new or re-created colle
 - On photos with several garments the one-step mode picks the most confident item, which is not
   necessarily the one the user wants — the two-step flow (`/detect` -> choose -> `/search`) solves this.
 - The detection cache lives in the memory of a single API process (fine for the prototype).
+- Socks, hats and jumpsuits are practically never found (R@5 ≈ 0); shoes 7% (no footwear class in the default detector).
+- With Qdrant defaults a catalog under ~20k images is searched exactly (HNSW is built for larger segments only); see `qdrant.hnsw` in the settings.

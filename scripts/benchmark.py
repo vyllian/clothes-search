@@ -9,7 +9,7 @@
 Usage:
   uv run uvicorn api.main:app --port 8000          # in another terminal
   uv run python -m scripts.benchmark api [--url http://localhost:8000]
-  uv run python -m scripts.benchmark scale --n 200000 [--keep]
+  uv run python -m scripts.benchmark scale --n 200000 [--vectors perturbed|uniform] [--ef 0 256] [--keep]
 """
 
 from __future__ import annotations
@@ -152,13 +152,46 @@ def _unit_rows(rng: np.random.Generator, n: int, d: int) -> np.ndarray:
     return v / np.linalg.norm(v, axis=1, keepdims=True)
 
 
+def _anchors(client, collection: str) -> np.ndarray:
+    """All vectors of an indexed catalog collection (real embeddings)."""
+    rows, offset = [], None
+    while True:
+        points, offset = client.scroll(collection, limit=1000, offset=offset, with_vectors=True, with_payload=False)
+        rows += [p.vector for p in points]
+        if offset is None:
+            return np.asarray(rows, dtype=np.float32)
+
+
+def _perturbed_rows(rng: np.random.Generator, anchors: np.ndarray, n: int, noise: float) -> np.ndarray:
+    """Real embeddings + Gaussian noise of relative norm `noise`: keeps the clustered structure of the catalog."""
+    base = anchors[rng.integers(0, len(anchors), n)]
+    v = base + rng.standard_normal(base.shape, dtype=np.float32) * (noise / np.sqrt(base.shape[1]))
+    return v / np.linalg.norm(v, axis=1, keepdims=True)
+
+
 def cmd_scale(args: argparse.Namespace) -> None:
     from qdrant_client import QdrantClient, models
 
     settings = get_settings()
     rng = np.random.default_rng(settings.catalog.seed)
-    name, d, n = args.collection, args.dim, args.n
+    name, n = args.collection, args.n
     client = QdrantClient(url=settings.qdrant.url, prefer_grpc=True, timeout=600)
+    if args.vectors == "perturbed":
+        anchors = _anchors(client, args.source)
+        d = anchors.shape[1]
+
+        def make(m: int) -> np.ndarray:
+            return _perturbed_rows(rng, anchors, m, args.noise)
+
+        vectors_desc = (f"real catalog embeddings from '{args.source}' ({len(anchors):,}) + Gaussian noise "
+                        f"(relative norm {args.noise}); queries generated the same way")
+    else:
+        d = args.dim
+
+        def make(m: int) -> np.ndarray:
+            return _unit_rows(rng, m, d)
+
+        vectors_desc = "random unit vectors (uniform on the sphere), a worst case for HNSW; real embeddings are clustered"
     categories = ["coat", "jacket", "pants", "skirt", "dress", "shirt", "t-shirt", "shoes", "sweater", "shorts"]
     colors = ["black", "white", "gray", "blue", "red", "green", "beige", "brown"]
 
@@ -174,7 +207,7 @@ def cmd_scale(args: argparse.Namespace) -> None:
     batch = 5000
     for start in range(0, n, batch):
         m = min(batch, n - start)
-        vecs = _unit_rows(rng, m, d)
+        vecs = make(m)
         cats = rng.choice(categories, m)
         cols = rng.choice(colors, m)
         prices = np.round(rng.lognormal(4.0, 0.6, m), 2)
@@ -196,7 +229,7 @@ def cmd_scale(args: argparse.Namespace) -> None:
     info = client.get_collection(name)
     logger.info("Indexed %d vectors in %d segments (%.0fs)", info.indexed_vectors_count, info.segments_count, index_s)
 
-    queries = _unit_rows(rng, args.queries, d)
+    queries = make(args.queries)
     filters = {
         "no filter": None,
         "category": models.Filter(must=[models.FieldCondition(key="category", match=models.MatchValue(value="dress"))]),
@@ -206,48 +239,57 @@ def cmd_scale(args: argparse.Namespace) -> None:
             models.FieldCondition(key="price", range=models.Range(lte=60.0)),
         ]),
     }
+    exact_ids: dict[tuple[str, int], set] = {}
     results = {}
-    for label, flt in filters.items():
-        times, recalls = [], []
-        for i, q in enumerate(queries):
-            t = time.perf_counter()
-            hits = client.query_points(name, query=q.tolist(), limit=10, query_filter=flt).points
-            times.append((time.perf_counter() - t) * 1000)
-            if i < args.recall_queries:
-                exact = client.query_points(name, query=q.tolist(), limit=10, query_filter=flt,
-                                            search_params=models.SearchParams(exact=True)).points
-                exact_ids = {p.id for p in exact}
-                recalls.append(len(exact_ids & {p.id for p in hits}) / max(1, len(exact_ids)))
-        matching = client.count(name, count_filter=flt, exact=True).count if flt else n
-        results[label] = {"matching_points": matching, "latency": latency_stats(times),
-                          "ann_recall@10_vs_exact": round(float(np.mean(recalls)), 4)}
-        logger.info("%s: %s, recall@10 vs exact %.3f", label, results[label]["latency"], results[label]["ann_recall@10_vs_exact"])
+    for ef in args.ef:
+        params = models.SearchParams(hnsw_ef=ef) if ef else None
+        for label, flt in filters.items():
+            times, recalls = [], []
+            for i, q in enumerate(queries):
+                t = time.perf_counter()
+                hits = client.query_points(name, query=q.tolist(), limit=10, query_filter=flt, search_params=params).points
+                times.append((time.perf_counter() - t) * 1000)
+                if i < args.recall_queries:
+                    if (label, i) not in exact_ids:
+                        exact = client.query_points(name, query=q.tolist(), limit=10, query_filter=flt,
+                                                    search_params=models.SearchParams(exact=True)).points
+                        exact_ids[(label, i)] = {p.id for p in exact}
+                    ids = exact_ids[(label, i)]
+                    recalls.append(len(ids & {p.id for p in hits}) / max(1, len(ids)))
+            matching = client.count(name, count_filter=flt, exact=True).count if flt else n
+            key = f"{label} | ef={ef or 'default'}"
+            results[key] = {"filter": label, "hnsw_ef": ef or "default", "matching_points": matching,
+                            "latency": latency_stats(times), "ann_recall@10_vs_exact": round(float(np.mean(recalls)), 4)}
+            logger.info("%s: %s, recall@10 vs exact %.3f", key, results[key]["latency"],
+                        results[key]["ann_recall@10_vs_exact"])
 
     result = {
         "n_vectors": n, "dim": d, "segments": info.segments_count, "indexed_vectors": info.indexed_vectors_count,
         "upload_s": round(upload_s, 1), "indexing_s": round(index_s, 1),
         "raw_vectors_gb": round(n * d * 4 / 1e9, 2),
         "estimated_ram_1m_gb": round(1_000_000 * d * 4 * 1.5 / 1e9, 2),  # Qdrant sizing rule: vectors * 1.5
-        "searches": results, "hnsw": "Qdrant defaults (m=16, ef_construct=100)",
+        "vectors": vectors_desc, "searches": results, "hnsw": "Qdrant defaults (m=16, ef_construct=100)",
         "environment": {"hardware": hardware(), "versions": versions(settings.qdrant.url)},
     }
     OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"scale_{n}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    (OUT / f"scale_{n}_{args.vectors}.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     lines = [f"# Qdrant scale benchmark: {n:,} synthetic vectors (d = {d})", "",
              f"HNSW with Qdrant defaults, {info.segments_count} segments, {info.indexed_vectors_count:,} indexed vectors. "
              f"Upload {upload_s:.0f} s, indexing {index_s:.0f} s. Raw vectors {result['raw_vectors_gb']} GB; "
              f"estimated RAM for 1M vectors ≈ {result['estimated_ram_1m_gb']} GB.", "",
-             "| Filter | matching points | median, ms | mean, ms | p95, ms | ANN recall@10 vs exact |", "|---|---|---|---|---|---|"]
-    for label, r in results.items():
+             f"Vectors: {vectors_desc}.", "",
+             "| Filter | hnsw_ef | matching points | median, ms | mean, ms | p95, ms | ANN recall@10 vs exact |",
+             "|---|---|---|---|---|---|---|"]
+    for r in results.values():
         lat = r["latency"]
-        lines.append(f"| {label} | {r['matching_points']:,} | {lat['median_ms']} | {lat['mean_ms']} | {lat['p95_ms']} | "
-                     f"{r['ann_recall@10_vs_exact']:.3f} |")
-    lines += ["", "Synthetic vectors are random (uniform on the sphere) – a worst case for HNSW compared with real "
-              "embeddings, which are clustered.", ""]
-    (OUT / f"scale_{n}.md").write_text("\n".join(lines), encoding="utf-8")
+        lines.append(f"| {r['filter']} | {r['hnsw_ef']} | {r['matching_points']:,} | {lat['median_ms']} | "
+                     f"{lat['mean_ms']} | {lat['p95_ms']} | {r['ann_recall@10_vs_exact']:.3f} |")
+    lines += ["", "Sequential single-client queries over gRPC, Qdrant in Docker on the same laptop. Query vector "
+              "construction (detector + embedding) is not included, see the API benchmark.", ""]
+    (OUT / f"scale_{n}_{args.vectors}.md").write_text("\n".join(lines), encoding="utf-8")
     if not args.keep:
         client.delete_collection(name)
-    logger.info("Report: %s", OUT / f"scale_{n}.md")
+    logger.info("Report: %s", OUT / f"scale_{n}_{args.vectors}.md")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -261,7 +303,12 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--n", type=int, default=100)
     p = sub.add_parser("scale", help="Qdrant scalability on synthetic vectors")
     p.add_argument("--n", type=int, default=200_000)
-    p.add_argument("--dim", type=int, default=768)
+    p.add_argument("--vectors", choices=["perturbed", "uniform"], default="perturbed",
+                   help="perturbed: real catalog embeddings + noise (default); uniform: random unit vectors")
+    p.add_argument("--source", default="products", help="collection with real embeddings (for --vectors perturbed)")
+    p.add_argument("--noise", type=float, default=0.5, help="relative noise norm (for --vectors perturbed)")
+    p.add_argument("--dim", type=int, default=768, help="vector size (for --vectors uniform)")
+    p.add_argument("--ef", type=int, nargs="+", default=[0, 256], help="hnsw_ef values to test (0 = Qdrant default)")
     p.add_argument("--queries", type=int, default=200)
     p.add_argument("--recall-queries", type=int, default=50)
     p.add_argument("--collection", default="scale_test")
