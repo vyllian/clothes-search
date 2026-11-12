@@ -20,13 +20,14 @@ import numpy as np
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
+from core.categories import category_group
 from core.config import Settings
 
 logger = logging.getLogger(__name__)
 
 RANGE_KEYS = {"gt", "gte", "lt", "lte"}
 # Internal payload fields not returned as product metadata.
-_INTERNAL_FIELDS = {"product_id", "image_index", "embedding_model"}
+_INTERNAL_FIELDS = {"product_id", "image_index", "embedding_model", "predicted_category"}
 
 
 class FilterError(ValueError):
@@ -104,40 +105,80 @@ class Searcher:
         self.settings = settings
         self.collection = settings.qdrant.collection
 
-    def search(self, vector: np.ndarray, k: int, filters: dict | None = None) -> list[SearchHit]:
-        """Top-k distinct products by similarity among products matching `filters`.
+    def _fetch(self, query: list[float], limit: int, flt: models.Filter | None, with_vectors: bool = False):
+        ef = self.settings.qdrant.hnsw.search_ef
+        try:
+            return self.client.query_points(
+                self.collection,
+                query=query,
+                limit=limit,
+                query_filter=flt,
+                search_params=models.SearchParams(hnsw_ef=max(ef, limit)) if ef else None,
+                with_payload=True,
+                with_vectors=with_vectors,
+            ).points
+        except (ResponseHandlingException, UnexpectedResponse, ConnectionError, OSError) as e:
+            raise SearchUnavailableError(f"Qdrant unavailable: {e}") from e
+
+    def _rank(self, points, query_category: str | None) -> list[tuple[SearchHit, object]]:
+        """Groups points by product (best image) and applies the category bonus; sorted by final score."""
+        cfg = self.settings.retrieval
+        boost = bool(query_category) and (cfg.category_boost > 0 or cfg.group_boost > 0)
+        query_group = category_group(query_category) if boost else None
+        best: dict[str, tuple[SearchHit, object]] = {}
+        for p in points:  # sorted by similarity, descending
+            payload = p.payload or {}
+            pid = str(payload.get("product_id", p.id))
+            if pid in best:
+                continue
+            score = float(p.score)
+            if boost:
+                cat = payload.get(cfg.catalog_category_field)
+                if cat == query_category:
+                    score += cfg.category_boost
+                if query_group and category_group(cat) == query_group:
+                    score += cfg.group_boost
+            meta = {key: v for key, v in payload.items() if key not in _INTERNAL_FIELDS}
+            best[pid] = (SearchHit(product_id=pid, score=score, metadata=meta), p.vector)
+        # stable sort keeps the similarity order among equal final scores
+        return sorted(best.values(), key=lambda hv: -hv[0].score)
+
+    def search(
+        self, vector: np.ndarray, k: int, filters: dict | None = None, query_category: str | None = None
+    ) -> list[SearchHit]:
+        """Top-k distinct products among products matching `filters`.
 
         Points (images) are fetched with oversampling and grouped by product here, keeping each
         product's best image. Qdrant's built-in `query_points_groups` was not used: in our tests it
         returned different orderings for the same query vector, which breaks reproducibility.
-        """
-        flt = build_filter(filters, self.settings.search.filter_fields)
-        ef = self.settings.qdrant.hnsw.search_ef
-        query = np.asarray(vector, dtype=np.float32).tolist()
-        limit = k * self.settings.search.oversampling
-        while True:
-            try:
-                points = self.client.query_points(
-                    self.collection,
-                    query=query,
-                    limit=limit,
-                    query_filter=flt,
-                    search_params=models.SearchParams(hnsw_ef=max(ef, limit)) if ef else None,
-                    with_payload=True,
-                ).points
-            except (ResponseHandlingException, UnexpectedResponse, ConnectionError, OSError) as e:
-                raise SearchUnavailableError(f"Qdrant unavailable: {e}") from e
 
-            hits: dict[str, SearchHit] = {}
-            for p in points:  # sorted by score, descending
-                payload = p.payload or {}
-                pid = str(payload.get("product_id", p.id))
-                if pid not in hits:
-                    meta = {key: v for key, v in payload.items() if key not in _INTERNAL_FIELDS}
-                    hits[pid] = SearchHit(product_id=pid, score=float(p.score), metadata=meta)
+        Optional steps (`retrieval` settings): category bonus for results whose predicted category
+        matches `query_category` (re-ranking of a candidate pool) and alpha query expansion.
+        """
+        cfg = self.settings.retrieval
+        flt = build_filter(filters, self.settings.search.filter_fields)
+        query = np.asarray(vector, dtype=np.float32)
+        rerank = bool(query_category) and (cfg.category_boost > 0 or cfg.group_boost > 0)
+        limit = k * self.settings.search.oversampling
+        if rerank or cfg.query_expansion_top_n:
+            limit = max(limit, cfg.rerank_pool)
+
+        if cfg.query_expansion_top_n:
+            ranked = self._rank(self._fetch(query.tolist(), limit, flt, with_vectors=True), query_category)
+            top = [(hit, vec) for hit, vec in ranked[: cfg.query_expansion_top_n] if vec is not None]
+            if top:
+                expanded = query.copy()
+                for hit, vec in top:
+                    sim = float(np.dot(query, vec))  # similarity without the category bonus
+                    expanded += max(sim, 0.0) ** cfg.query_expansion_alpha * np.asarray(vec, dtype=np.float32)
+                query = expanded / max(float(np.linalg.norm(expanded)), 1e-12)
+
+        while True:
+            points = self._fetch(query.tolist(), limit, flt)
+            ranked = self._rank(points, query_category)
             # Enough distinct products, or the (filtered) collection is exhausted.
-            if len(hits) >= k or len(points) < limit:
-                return list(hits.values())[:k]
+            if len(ranked) >= k or len(points) < limit:
+                return [hit for hit, _ in ranked[:k]]
             limit *= 2
 
     def is_available(self) -> bool:

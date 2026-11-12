@@ -65,6 +65,23 @@ search:
     source_dataset: keyword
     synthetic: bool
 
+retrieval:
+  # Query-side improvements (no model training). Values tuned on the dev split of the test
+  # queries only (scripts/tune_retrieval.py); 0 disables a step.
+  # Query item category: detector | zero_shot | none
+  query_category_source: detector
+  # query = normalize(image + w * text("a photo of a <category>"))
+  text_fusion_weight: 0.0
+  # Bonus to the similarity of results with the same predicted category / body-zone group.
+  category_boost: 0.0
+  group_boost: 0.0
+  rerank_pool: 100
+  # Catalog field filled by zero-shot classification of every catalog image.
+  catalog_category_field: predicted_category
+  # Alpha query expansion over the top-n products.
+  query_expansion_top_n: 0
+  query_expansion_alpha: 3.0
+
 api:
   # Required for admin operations (POST/PUT/DELETE products, catalog import).
   # Set via CS_API__API_KEY in production; empty value disables admin endpoints.

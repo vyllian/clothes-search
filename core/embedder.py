@@ -57,3 +57,15 @@ class ImageEmbedder:
 
     def embed_one(self, image: Image.Image) -> np.ndarray:
         return self.embed([image])[0]
+
+    def embed_text(self, texts: Sequence[str]) -> np.ndarray:
+        """L2-normalized text embeddings (same space as images), shape (n, dim)."""
+        import open_clip
+
+        torch = self._torch
+        if getattr(self, "_tokenizer", None) is None:
+            self._tokenizer = open_clip.get_tokenizer(self.model_name)
+        tokens = self._tokenizer(list(texts)).to(self.device)
+        with torch.inference_mode():
+            features = self.model.encode_text(tokens)
+        return l2_normalize(features.float().cpu().numpy())

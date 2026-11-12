@@ -51,6 +51,19 @@ CATEGORY_GROUPS: dict[str, frozenset[str]] = {
 }
 
 
+# Label set for zero-shot classification with the embedding model's text encoder: every canonical
+# category, including out-of-scope ones, so that e.g. a bag is not forced into a garment class.
+ZERO_SHOT_LABELS: tuple[str, ...] = tuple(dict.fromkeys(c for c, _ in _CATEGORY_RULES))
+_PLURAL_LABELS = {"pants", "shorts", "shoes", "glasses", "jewelry", "tights"}
+
+
+def category_prompt(label: str) -> str:
+    """Text prompt for a canonical category, e.g. 'a photo of a coat', 'a photo of pants'."""
+    if label in _PLURAL_LABELS:
+        return f"a photo of {label}"
+    return f"a photo of {'an' if label[0] in 'aeiou' else 'a'} {label}"
+
+
 def normalize_category(text: str | None) -> str:
     """Maps a free-form category label to a small canonical vocabulary ('other' if unknown)."""
     if not text:

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import logging
 import sys
@@ -61,6 +62,33 @@ logger = logging.getLogger("evaluate")
 
 K = 10
 USER_CHOICE_MIN_IOU = 0.3
+DEV_FRACTION = 0.3
+
+
+def split_queries(queries: list[dict], split: str, seed: int, dev_fraction: float = DEV_FRACTION) -> list[dict]:
+    """Deterministic dev/test split by target product (all photos of one product land in one part).
+
+    `dev` is used only to choose retrieval settings (scripts/tune_retrieval.py); results are
+    reported on `test`, so the tuned values are not fitted to the reported queries.
+    """
+    if split == "all":
+        return queries
+
+    def is_dev(q: dict) -> bool:
+        h = hashlib.sha256(f"{seed}:{q['target_product_id']}".encode()).hexdigest()
+        return int(h[:8], 16) / 2**32 < dev_fraction
+
+    return [q for q in queries if is_dev(q) == (split == "dev")]
+
+
+def choose_user_item(detections: list, bbox) -> tuple[int | None, float]:
+    """Simulated user choice in the two-step flow: the detected item overlapping the target best."""
+    best, best_iou = None, 0.0
+    for i, d in enumerate(detections):
+        iou = box_iou(d.box, bbox) if bbox else 0.0
+        if iou > best_iou:
+            best, best_iou = i, iou
+    return (best, best_iou) if best is not None and best_iou >= USER_CHOICE_MIN_IOU else (None, best_iou)
 
 
 @dataclass
@@ -156,12 +184,8 @@ def evaluate_system(spec: SystemSpec, queries: list[dict], settings: Settings, e
             if mode == "auto":
                 item, info = pipeline.prepare(image, detections=detections, timer=timer)
             elif mode == "user_choice":
-                best, best_iou = None, 0.0
-                for i, d in enumerate(detections):
-                    iou = box_iou(d.box, bbox) if bbox else 0.0
-                    if iou > best_iou:
-                        best, best_iou = i, iou
-                if best is not None and best_iou >= USER_CHOICE_MIN_IOU:
+                best, best_iou = choose_user_item(detections, bbox)
+                if best is not None:
                     item, info = pipeline.prepare(image, detections=detections, item_index=best)
                     meta["chosen"], meta["iou"] = "item", round(best_iou, 3)
                 else:
@@ -174,6 +198,7 @@ def evaluate_system(spec: SystemSpec, queries: list[dict], settings: Settings, e
             else:
                 raise ValueError(mode)
             meta["detection_found"] = info.found
+            meta["used_class"] = info.used_class
             items.append(item)
             metas.append(meta)
 
@@ -186,7 +211,8 @@ def evaluate_system(spec: SystemSpec, queries: list[dict], settings: Settings, e
         vector_ms = sum(timer.stages.values()) + embed_ms
 
         for mode, vec, meta in zip(spec.modes, vectors, metas):
-            hits = searcher.search(vec, k=K)
+            query, query_category = pipeline.query_vector(vec, meta.pop("used_class"))
+            hits = searcher.search(query, k=K, query_category=query_category)
             ids = [h.product_id for h in hits]
             results.append(QueryResult(
                 query_id=q["query_id"], system=spec.name, mode=mode, category=q["category"],
@@ -259,7 +285,10 @@ def write_report(out: Path, metrics: dict, cats: dict, env: dict, manifest: dict
         "# Retrieval quality evaluation",
         "",
         f"Generated: {time.strftime('%Y-%m-%d %H:%M')} · seed {env['seed']} · K = {K} · "
-        f"queries: {metrics[next(iter(metrics))]['n_queries']} (LookBench RealStreetLook, full street photos)",
+        f"queries: {metrics[next(iter(metrics))]['n_queries']} (LookBench RealStreetLook, full street photos; "
+        f"split: {env['split']})",
+        "",
+        f"Retrieval settings: `{json.dumps(env['config']['retrieval'])}`",
         "",
         f"Catalog: {manifest.get('catalog_products')} products / {manifest.get('catalog_images')} images "
         f"({manifest.get('catalog_products_labeled')} labeled + {manifest.get('catalog_products_noise')} distractors). "
@@ -330,6 +359,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--systems", nargs="*", default=None, help="subset of system names")
     parser.add_argument("--check-repro", type=int, default=0, metavar="N",
                         help="re-run the first system on N queries and compare metrics")
+    parser.add_argument("--split", choices=["all", "dev", "test"], default="all",
+                        help=f"query subset: dev ({DEV_FRACTION:.0%} of target products, for tuning) / test / all")
     parser.add_argument("--out", default=str(PROJECT_ROOT / "results" / "eval"))
     args = parser.parse_args(argv)
 
@@ -342,7 +373,7 @@ def main(argv: list[str] | None = None) -> None:
     except ImportError:
         pass
 
-    queries = lookbench.load_queries(settings)
+    queries = split_queries(lookbench.load_queries(settings), args.split, settings.catalog.seed)
     if args.limit:
         queries = queries[: args.limit]
     products = lookbench.load_products(settings=settings)
@@ -388,7 +419,8 @@ def main(argv: list[str] | None = None) -> None:
 
     env = {"seed": seed, "hardware": hardware(), "versions": versions(settings.qdrant.url),
            "config": {"detector": settings.detector.model_dump(), "embedding": settings.embedding.model_dump(),
-                      "hnsw": settings.qdrant.hnsw.model_dump()}}
+                      "hnsw": settings.qdrant.hnsw.model_dump(), "retrieval": settings.retrieval.model_dump()},
+           "split": args.split}
     manifest_path = lookbench.data_dir(settings) / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
 

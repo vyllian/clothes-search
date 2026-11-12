@@ -137,6 +137,23 @@ Results on this laptop (Ryzen 5 7430U, CPU only), catalog 7 267 products / 9 391
 - API (100 requests, original photos up to 20 MP): one-step `/search` mean 447 ms, p95 645 ms;
   two-step total mean 471 ms (requirement ≤ 2 s).
 
+Query-side retrieval options (`retrieval` in the settings, no model training), chosen on a dev split
+(275 queries, 30% of target products) by `scripts/tune_retrieval.py` and reported on the test split
+(611 queries), two-step flow:
+
+| Step | R@1 | R@5 [95% CI] | R@10 |
+|---|---|---|---|
+| plain nearest neighbours | 36.0 | 55.8 [51.7–59.7] | 61.4 |
+| + text fusion (w = 0.1, zero-shot category) | 36.3 | 56.0 [52.2–59.9] | 61.5 |
+| category boost (0.01 / 0.01) | 35.7 | 55.6 [51.7–59.6] | 61.5 |
+| alpha query expansion (top-3) | 30.3 | 54.5 [50.4–58.4] | 57.8 |
+
+None of the options gives a significant gain (all differences are inside the confidence intervals),
+so they stay disabled by default. The catalog category for the boost is predicted zero-shot for every
+image (`import_catalog classify`; 61.5% agreement with annotations), because LookBench distractors have
+no annotated category and boosting by annotations would artificially demote them. Aggregating several
+images per product was not used for the same reason: distractors always have exactly one image.
+
 Qdrant scale (`benchmark scale`, HNSW with Qdrant defaults, sequential queries, search only):
 
 | Vectors | Filter | mean, ms | p95, ms | ANN recall@10 vs exact |

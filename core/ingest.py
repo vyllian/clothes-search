@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field
 
+import numpy as np
 from PIL import Image
 from tqdm import tqdm
 
@@ -51,8 +52,11 @@ def build_payload(
     pipeline: VisionPipeline,
     seed: int,
     add_synthetic: bool = True,
+    predicted_category: str | None = None,
 ) -> dict:
     payload = {k: v for k, v in metadata.items() if v is not None}
+    if predicted_category:
+        payload[pipeline.settings.retrieval.catalog_category_field] = predicted_category
     if "color" not in payload and result.item is not None:
         bg = tuple(pipeline.settings.detector.background_color) if result.detection.used_box else None
         color = estimate_color(result.item, background_color=bg)
@@ -134,9 +138,11 @@ def ingest_products(
                         [img for _, _, img in loaded],
                         category_hints=[p.metadata.get("category") for p, _, _ in loaded] if use_category_hint else None,
                     )
+                predicted = pipeline.classify(np.stack([r.vector for r in results]))
                 items = [
-                    IndexItem(p.product_id, i, r.vector, build_payload(p.metadata, r, p.product_id, pipeline, seed, add_synthetic))
-                    for (p, i, _), r in zip(loaded, results)
+                    IndexItem(p.product_id, i, r.vector,
+                              build_payload(p.metadata, r, p.product_id, pipeline, seed, add_synthetic, cat))
+                    for (p, i, _), r, cat in zip(loaded, results, predicted)
                 ]
                 indexer.upsert(items)
                 report.indexed_images += len(items)

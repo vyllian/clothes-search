@@ -127,10 +127,11 @@ def search(
 
     with services.model_lock:
         result = services.pipeline.process(image, **kwargs)
+        query, query_category = services.pipeline.query_vector(result.vector, result.detection.used_class)
     timer.stages.update(result.timings)
 
     with timer.stage("search"):
-        hits = services.searcher.search(result.vector, k=k_val, filters=filter_obj)
+        hits = services.searcher.search(query, k=k_val, filters=filter_obj, query_category=query_category)
 
     elapsed = (time.perf_counter() - start) * 1000
     logger.info(

@@ -22,6 +22,7 @@ dependencies = [
     "pyarrow>=16.0",
     "pandas>=2.2",
     "tqdm>=4.66",
+    "transformers>=4.40",
 ]
 
 [dependency-groups]

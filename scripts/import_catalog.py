@@ -14,6 +14,7 @@ Usage:
   uv run python -m scripts.import_catalog prepare [--noise-limit N]
   uv run python -m scripts.import_catalog index [--recreate] [--skip-existing] [--limit N]
   uv run python -m scripts.import_catalog clone --source products --target products_hnsw
+  uv run python -m scripts.import_catalog classify [--collection products]
 """
 
 from __future__ import annotations
@@ -105,6 +106,58 @@ def cmd_clone(args: argparse.Namespace) -> None:
     logger.info("Cloned %d points %s -> %s (HNSW indexed: %d)", copied, args.source, args.target, info.indexed_vectors_count)
 
 
+def cmd_classify(args: argparse.Namespace) -> None:
+    """Zero-shot category for every image of an existing collection (payload `predicted_category`).
+
+    New imports fill the field during indexing; this backfills collections indexed before. Uses the
+    stored vectors and the text encoder only (no image re-processing). Also reports the agreement
+    with the annotated category on labeled products.
+    """
+    from collections import Counter, defaultdict
+
+    import numpy as np
+    from qdrant_client import models
+
+    from core.categories import normalize_category
+    from core.embedder import ImageEmbedder
+    from core.indexer import create_client
+    from core.pipeline import VisionPipeline
+
+    settings = get_settings()
+    collection = args.collection or settings.qdrant.collection
+    field = settings.retrieval.catalog_category_field
+    embedder = ImageEmbedder(settings.embedding.model_name, settings.embedding.pretrained, settings.resolve_device())
+    pipeline = VisionPipeline(embedder, None, settings)
+    client = create_client(settings)
+
+    by_category: dict[str, list] = defaultdict(list)
+    agree = Counter()
+    offset = None
+    while True:
+        points, offset = client.scroll(collection, limit=1000, offset=offset, with_payload=True, with_vectors=True)
+        if points:
+            cats = pipeline.classify(np.asarray([p.vector for p in points], dtype=np.float32))
+            for p, cat in zip(points, cats):
+                by_category[cat].append(p.id)
+                gold = (p.payload or {}).get("category")
+                if gold:
+                    agree["labeled"] += 1
+                    agree["exact"] += cat == normalize_category(gold)
+        if offset is None:
+            break
+    for cat, ids in by_category.items():
+        for i in range(0, len(ids), 1000):
+            client.set_payload(collection, payload={field: cat}, points=ids[i : i + 1000], wait=True)
+    client.create_payload_index(collection, field, field_schema=models.PayloadSchemaType.KEYWORD, wait=True)
+    n = sum(len(v) for v in by_category.values())
+    acc = agree["exact"] / agree["labeled"] if agree["labeled"] else 0.0
+    result = {"collection": collection, "points": n, "labeled_points": agree["labeled"], "zero_shot_accuracy_on_labeled": round(acc, 4),
+              "distribution": {c: len(v) for c, v in sorted(by_category.items(), key=lambda x: -len(x[1]))}}
+    out = PROJECT_ROOT / "results" / f"classify_report_{collection}.json"
+    out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    logger.info("Classified %d points in '%s'; zero-shot accuracy on labeled images %.3f. Report: %s", n, collection, acc, out)
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=get_settings().logging.level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -119,9 +172,13 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("clone", help="copy a collection into one with forced HNSW indexing")
     p.add_argument("--source", default="products")
     p.add_argument("--target", default="products_hnsw")
+    p = sub.add_parser("classify", help="backfill zero-shot predicted_category for an existing collection")
+    p.add_argument("--collection", default=None)
     args = parser.parse_args(argv)
 
-    if args.cmd == "download":
+    if args.cmd == "classify":
+        cmd_classify(args)
+    elif args.cmd == "download":
         lookbench.download()
     elif args.cmd == "prepare":
         lookbench.prepare(args.noise_limit)

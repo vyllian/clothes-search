@@ -124,3 +124,42 @@ def test_out_of_scope_detections_are_dropped():
     res = p.process(IMAGE)
     assert res.detection.classes == ["jacket"]
     assert res.detection.used_box == [0.0, 0.0, 20.0, 10.0]
+
+
+class _TextEmbedder:
+    """Fake embedder with a text encoder: 'coat' prompts -> x axis, everything else -> y axis."""
+
+    dim = 3
+
+    def embed_text(self, texts):
+        return np.stack([np.array([1.0, 0, 0]) if "coat" in t else np.array([0, 1.0, 0]) for t in texts]).astype(np.float32)
+
+
+def test_query_vector_text_fusion_and_category():
+    from core.config import Settings
+    from core.pipeline import VisionPipeline
+
+    vec = np.array([0, 0, 1.0], dtype=np.float32)
+    off = VisionPipeline(_TextEmbedder(), None, Settings())
+    out, cat = off.query_vector(vec, "long_sleeved_outwear")
+    assert cat == "jacket" and np.allclose(out, vec)
+
+    p = VisionPipeline(_TextEmbedder(), None, Settings(retrieval={"text_fusion_weight": 1.0}))
+    out, cat = p.query_vector(vec, "coat")
+    assert cat == "coat" and np.allclose(out, np.array([1, 0, 1]) / np.sqrt(2))
+    assert np.isclose(np.linalg.norm(out), 1.0)
+    out, cat = p.query_vector(vec, None)  # no detected item -> no category, no fusion
+    assert cat is None and np.allclose(out, vec)
+
+    z = VisionPipeline(_TextEmbedder(), None, Settings(retrieval={"query_category_source": "zero_shot"}))
+    assert z.query_vector(np.array([1.0, 0, 0], dtype=np.float32), None)[1] == "coat"
+
+
+def test_classify_without_text_encoder_returns_none():
+    from core.config import Settings
+    from core.pipeline import VisionPipeline
+
+    class NoText:
+        dim = 3
+
+    assert VisionPipeline(NoText(), None, Settings()).classify(np.zeros((2, 3))) == [None, None]

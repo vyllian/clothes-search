@@ -89,3 +89,51 @@ def test_search_is_deterministic(searcher):
     q = unit([0.7, 0.3, 0.1])
     first = [(h.product_id, h.score) for h in searcher.search(q, k=4)]
     assert all([(h.product_id, h.score) for h in searcher.search(q, k=4)] == first for _ in range(5))
+
+
+def _boost_searcher(**retrieval):
+    settings = Settings(qdrant={"collection": "test_boost"}, retrieval=retrieval)
+    client = QdrantClient(":memory:")
+    idx = Indexer(client, settings)
+    idx.ensure_collection(dim=3)
+    idx.upsert([
+        IndexItem("jacket-a", 0, unit([1, 0.10, 0]), {"predicted_category": "jacket"}),
+        IndexItem("coat-b", 0, unit([1, 0.15, 0]), {"predicted_category": "coat"}),
+        IndexItem("pants-c", 0, unit([1, 0.05, 0]), {"predicted_category": "pants"}),
+    ])
+    return Searcher(client, settings)
+
+
+def test_category_boost_reranks_matching_category_first():
+    q = unit([1, 0, 0])
+    assert [h.product_id for h in _boost_searcher().search(q, k=3, query_category="coat")][0] == "pants-c"
+    hits = _boost_searcher(category_boost=0.1).search(q, k=3, query_category="coat")
+    assert [h.product_id for h in hits] == ["coat-b", "pants-c", "jacket-a"]
+    assert "predicted_category" not in hits[0].metadata
+
+
+def test_group_boost_prefers_same_body_zone():
+    hits = _boost_searcher(group_boost=0.1).search(unit([1, 0, 0]), k=3, query_category="coat")
+    assert [h.product_id for h in hits][:2] == ["jacket-a", "coat-b"]  # upper body before pants
+
+
+def test_boost_without_query_category_is_plain_search():
+    hits = _boost_searcher(category_boost=0.1).search(unit([1, 0, 0]), k=3)
+    assert [h.product_id for h in hits] == ["pants-c", "jacket-a", "coat-b"]
+
+
+def test_query_expansion_moves_query_towards_top_results():
+    settings = Settings(qdrant={"collection": "test_qe"}, retrieval={"query_expansion_top_n": 1, "query_expansion_alpha": 0})
+    client = QdrantClient(":memory:")
+    idx = Indexer(client, settings)
+    idx.ensure_collection(dim=3)
+    idx.upsert([
+        IndexItem("a", 0, unit([1, 0.3, 0]), {}),
+        IndexItem("b", 0, unit([1, 0.6, 0]), {}),
+        IndexItem("c", 0, unit([1, -0.32, 0]), {}),
+    ])
+    q = unit([1, 0, 0])
+    plain = Settings(qdrant={"collection": "test_qe"})
+    assert [h.product_id for h in Searcher(client, plain).search(q, k=3)] == ["a", "c", "b"]
+    # expanded query = q + a moves towards "a", so "b" overtakes "c"
+    assert [h.product_id for h in Searcher(client, settings).search(q, k=3)] == ["a", "b", "c"]

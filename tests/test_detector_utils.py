@@ -99,3 +99,12 @@ def test_match_detection_requires_overlap():
     a, b = _det((0, 0, 10, 10), 0.9), _det((50, 50, 90, 90), 0.5)
     assert match_detection([a, b], (52, 50, 90, 92)) is b
     assert match_detection([a, b], (200, 200, 210, 210)) is None
+
+
+def test_category_prompt_articles():
+    from core.categories import ZERO_SHOT_LABELS, category_prompt
+
+    assert category_prompt("coat") == "a photo of a coat"
+    assert category_prompt("pants") == "a photo of pants"
+    assert category_prompt("umbrella") == "a photo of an umbrella"
+    assert "other" not in ZERO_SHOT_LABELS and len(set(ZERO_SHOT_LABELS)) == len(ZERO_SHOT_LABELS)

@@ -63,6 +63,28 @@ class SearchSettings(BaseModel):
     )
 
 
+class RetrievalSettings(BaseModel):
+    """Query-side improvements on top of plain nearest-neighbour search (no model training)."""
+
+    # Category of the query item: from the detector class, by zero-shot classification of the
+    # query vector, or none (disables category boost and text fusion).
+    query_category_source: Literal["detector", "zero_shot", "none"] = "detector"
+    # Query vector = normalize(image + w * text("a photo of a <category>")); 0 disables.
+    text_fusion_weight: float = Field(0.0, ge=0)
+    # Score bonus for results whose predicted category equals / shares the body-zone group
+    # with the query category (re-ranking of a candidate pool); 0 disables.
+    category_boost: float = Field(0.0, ge=0)
+    group_boost: float = Field(0.0, ge=0)
+    rerank_pool: int = Field(100, ge=1)
+    # Catalog payload field compared with the query category (filled by zero-shot classification
+    # for every catalog image, so labeled and unlabeled products are treated the same way).
+    catalog_category_field: str = "predicted_category"
+    # Alpha query expansion: q' = normalize(q + sum_i s_i^alpha * v_i) over the top-n products,
+    # then a second search; 0 disables.
+    query_expansion_top_n: int = Field(0, ge=0)
+    query_expansion_alpha: float = Field(3.0, ge=0)
+
+
 class ApiSettings(BaseModel):
     api_key: str = ""
     max_file_size_mb: float = Field(10, gt=0)
@@ -116,6 +138,7 @@ class Settings(BaseSettings):
     embedding: EmbeddingSettings = EmbeddingSettings()
     qdrant: QdrantSettings = QdrantSettings()
     search: SearchSettings = SearchSettings()
+    retrieval: RetrievalSettings = RetrievalSettings()
     api: ApiSettings = ApiSettings()
     catalog: CatalogSettings = CatalogSettings()
     logging: LoggingSettings = LoggingSettings()

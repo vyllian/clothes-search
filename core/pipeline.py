@@ -12,9 +12,10 @@ from dataclasses import dataclass, field
 import numpy as np
 from PIL import Image
 
+from core.categories import ZERO_SHOT_LABELS, category_prompt, normalize_category
 from core.config import Settings
 from core.detector import Box, ClothingDetector, Detection, extract_item, match_detection, select_detection
-from core.embedder import ImageEmbedder
+from core.embedder import ImageEmbedder, l2_normalize
 from core.timing import StageTimer
 
 logger = logging.getLogger(__name__)
@@ -58,6 +59,8 @@ class VisionPipeline:
         self.embedder = embedder
         self.detector = detector
         self.settings = settings
+        self._label_vectors: np.ndarray | None = None
+        self._text_vectors: dict[str, np.ndarray] = {}
 
     @classmethod
     def from_settings(cls, settings: Settings) -> VisionPipeline:
@@ -81,6 +84,42 @@ class VisionPipeline:
     @property
     def dim(self) -> int:
         return self.embedder.dim
+
+    @property
+    def supports_text(self) -> bool:
+        return hasattr(self.embedder, "embed_text")
+
+    def classify(self, vectors: np.ndarray) -> list[str | None]:
+        """Zero-shot category of each image vector (nearest category prompt); None without a text encoder."""
+        vectors = np.atleast_2d(vectors)
+        if not self.supports_text:
+            return [None] * len(vectors)
+        if self._label_vectors is None:
+            self._label_vectors = self.embedder.embed_text([category_prompt(c) for c in ZERO_SHOT_LABELS])
+        best = np.argmax(vectors @ self._label_vectors.T, axis=1)
+        return [ZERO_SHOT_LABELS[i] for i in best]
+
+    def text_vector(self, category: str) -> np.ndarray:
+        if category not in self._text_vectors:
+            self._text_vectors[category] = self.embedder.embed_text([category_prompt(category)])[0]
+        return self._text_vectors[category]
+
+    def query_vector(self, vector: np.ndarray, used_class: str | None) -> tuple[np.ndarray, str | None]:
+        """Final query vector and query category (for category boost), per `retrieval` settings.
+
+        Applied to user queries only; catalog vectors are pure image embeddings.
+        """
+        cfg = self.settings.retrieval
+        category = None
+        if cfg.query_category_source == "zero_shot":
+            category = self.classify(vector)[0]
+        elif cfg.query_category_source == "detector" and used_class:
+            category = normalize_category(used_class)
+        if category == "other":
+            category = None
+        if category and cfg.text_fusion_weight > 0 and self.supports_text:
+            vector = l2_normalize(vector + cfg.text_fusion_weight * self.text_vector(category))
+        return vector, category
 
     def detect(self, image: Image.Image, timer: StageTimer | None = None) -> list[Detection]:
         """Runs the detector only (step 1 of the two-step flow). Empty list if the detector is disabled.
