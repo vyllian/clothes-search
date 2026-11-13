@@ -15,6 +15,11 @@ Usage:
   uv run python -m scripts.import_catalog index [--recreate] [--skip-existing] [--limit N]
   uv run python -m scripts.import_catalog clone --source products --target products_hnsw
   uv run python -m scripts.import_catalog classify [--collection products]
+
+DeepFashion2 (unpacked manually to data/deepfashion2/raw/<split>/{image,annos}):
+  $env:CS_CATALOG__DATA_DIR="data/deepfashion2"; $env:CS_QDRANT__COLLECTION="df2_products"
+  uv run python -m scripts.import_catalog prepare-df2 --split validation [--max-queries 2000]
+  uv run python -m scripts.import_catalog index --recreate
 """
 
 from __future__ import annotations
@@ -172,12 +177,19 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("clone", help="copy a collection into one with forced HNSW indexing")
     p.add_argument("--source", default="products")
     p.add_argument("--target", default="products_hnsw")
+    p = sub.add_parser("prepare-df2", help="build catalog + queries from an unpacked DeepFashion2 split")
+    p.add_argument("--split", default="validation")
+    p.add_argument("--max-queries", type=int, default=None, help="seeded sample of consumer queries (default: all)")
     p = sub.add_parser("classify", help="backfill zero-shot predicted_category for an existing collection")
     p.add_argument("--collection", default=None)
     args = parser.parse_args(argv)
 
     if args.cmd == "classify":
         cmd_classify(args)
+    elif args.cmd == "prepare-df2":
+        from core import deepfashion2
+
+        deepfashion2.prepare(args.split, args.max_queries)
     elif args.cmd == "download":
         lookbench.download()
     elif args.cmd == "prepare":

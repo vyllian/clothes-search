@@ -96,6 +96,23 @@ Errors are JSON `{"error": "...", "detail": "..."}`: 400 invalid input, 401 API 
 409 product exists, 503 Qdrant unavailable. Uploaded photos are downscaled to 1600 px (longer side);
 boxes in responses refer to `image_size` returned by `/detect`.
 
+### DeepFashion2 (consumer-to-shop)
+
+DeepFashion2 is distributed by its authors after a request form
+([github.com/switchablenorms/DeepFashion2](https://github.com/switchablenorms/DeepFashion2)). Unpack a split to
+`data/deepfashion2/raw/<split>/{image,annos}` and build a separate catalog and collection:
+
+```powershell
+$env:CS_CATALOG__DATA_DIR = "data/deepfashion2"; $env:CS_QDRANT__COLLECTION = "df2_products"
+uv run python -m scripts.import_catalog prepare-df2 --split validation   # [--max-queries 2000]
+uv run python -m scripts.import_catalog index --recreate
+uv run python -m scripts.evaluate --collection-prefix df2_ --systems "fashionsiglip+yolov8s-df2"
+```
+
+Catalog = shop items (product `df2-<pair_id>-<style>`, shop items with style 0 kept as distractors),
+queries = consumer items with style > 0 (official retrieval protocol: same `pair_id` and `style`).
+Images are hard-linked from the raw split, so no extra disk space is used on the same drive.
+
 ## Evaluation and benchmarks
 
 ```powershell

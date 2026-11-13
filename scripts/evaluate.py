@@ -102,9 +102,10 @@ class SystemSpec:
     modes: list[str]
 
 
-def default_systems(settings: Settings) -> list[SystemSpec]:
+def default_systems(settings: Settings, prefix: str = "") -> list[SystemSpec]:
+    """Systems to compare; `prefix` selects the collections of another dataset (e.g. "df2_")."""
     siglip = settings.embedding.model_name
-    return [
+    systems = [
         SystemSpec("fashionsiglip+yolov8s-df2", "Marqo-FashionSigLIP + YOLOv8s-seg (DeepFashion2) – default config",
                    "products", siglip, settings.embedding.pretrained, settings.detector.weights_path,
                    ["auto", "user_choice", "gt_box", "full_image"]),
@@ -119,6 +120,9 @@ def default_systems(settings: Settings) -> list[SystemSpec]:
         SystemSpec("clip-vit-b16 (baseline)", "OpenAI CLIP ViT-B/16, no detector, full photos",
                    "products_clip_b16", "ViT-B-16", "openai", None, ["full_image"]),
     ]
+    for s in systems:
+        s.collection = prefix + s.collection
+    return systems
 
 
 @dataclass
@@ -275,6 +279,13 @@ def by_category(results: list[QueryResult]) -> list[dict]:
 # --- report ----------------------------------------------------------------------------------
 
 
+def _dataset_name(manifest: dict) -> str:
+    src = manifest.get("source", {})
+    if src.get("dataset") == "DeepFashion2":
+        return f"DeepFashion2 {src.get('split')}, consumer photos -> shop items"
+    return "LookBench RealStreetLook, full street photos"
+
+
 def _pct(x: float) -> str:
     return f"{100 * x:.1f}"
 
@@ -285,8 +296,7 @@ def write_report(out: Path, metrics: dict, cats: dict, env: dict, manifest: dict
         "# Retrieval quality evaluation",
         "",
         f"Generated: {time.strftime('%Y-%m-%d %H:%M')} · seed {env['seed']} · K = {K} · "
-        f"queries: {metrics[next(iter(metrics))]['n_queries']} (LookBench RealStreetLook, full street photos; "
-        f"split: {env['split']})",
+        f"queries: {metrics[next(iter(metrics))]['n_queries']} ({_dataset_name(manifest)}; split: {env['split']})",
         "",
         f"Retrieval settings: `{json.dumps(env['config']['retrieval'])}`",
         "",
@@ -361,6 +371,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="re-run the first system on N queries and compare metrics")
     parser.add_argument("--split", choices=["all", "dev", "test"], default="all",
                         help=f"query subset: dev ({DEV_FRACTION:.0%} of target products, for tuning) / test / all")
+    parser.add_argument("--collection-prefix", default="",
+                        help='prefix of the Qdrant collections, e.g. "df2_" for DeepFashion2 (data dir via CS_CATALOG__DATA_DIR)')
     parser.add_argument("--out", default=str(PROJECT_ROOT / "results" / "eval"))
     args = parser.parse_args(argv)
 
@@ -379,7 +391,7 @@ def main(argv: list[str] | None = None) -> None:
     products = lookbench.load_products(settings=settings)
     same_category_counts = Counter(p.metadata.get("category") for p in products if p.metadata.get("category"))
     targets = {q["query_id"]: q["target_product_id"] for q in queries}
-    systems = [s for s in default_systems(settings) if not args.systems or s.name in args.systems]
+    systems = [s for s in default_systems(settings, args.collection_prefix) if not args.systems or s.name in args.systems]
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
