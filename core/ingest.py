@@ -74,7 +74,8 @@ def build_payload(
     payload["item_extracted"] = result.detection.used_box is not None
     if result.detection.used_class:
         payload["detection_class"] = result.detection.used_class
-    payload["embedding_model"] = pipeline.settings.embedding.model_name
+    emb = pipeline.settings.embedding
+    payload["embedding_model"] = emb.model_name + (f" + {emb.finetuned_weights}" if emb.finetuned_weights else "")
     return payload
 
 

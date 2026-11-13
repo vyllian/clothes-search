@@ -32,6 +32,8 @@ class DetectorSettings(BaseModel):
 class EmbeddingSettings(BaseModel):
     model_name: str = "hf-hub:Marqo/marqo-fashionSigLIP"
     pretrained: str | None = None
+    # Image encoder weights from training/train_df2.py (best_visual.pt); null = pretrained model.
+    finetuned_weights: str | None = None
     batch_size: int = Field(16, ge=1)
 
 

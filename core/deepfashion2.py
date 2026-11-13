@@ -66,6 +66,36 @@ def _items(anno: dict) -> list[tuple[int, dict]]:
     )
 
 
+def iter_items(split_dir: Path):
+    """Yields every annotated item of a split: dict with image path, source, pair_id, style, category, box, polygons."""
+    for anno_path in sorted((split_dir / "annos").glob("*.json")):
+        anno = json.loads(anno_path.read_text(encoding="utf-8"))
+        image = split_dir / "image" / f"{anno_path.stem}.jpg"
+        if not image.is_file():
+            continue
+        for idx, item in _items(anno):
+            yield {
+                "image": image, "name": anno_path.stem, "item": idx, "source": anno.get("source"),
+                "pair_id": int(anno.get("pair_id", 0)), "style": int(item.get("style", 0)),
+                "category": normalize_category(item.get("category_name")), "category_raw": item.get("category_name"),
+                "bbox": [float(v) for v in item["bounding_box"]], "segmentation": item.get("segmentation") or [],
+            }
+
+
+def item_mask(polygons: list[list[float]], size: tuple[int, int]) -> np.ndarray | None:
+    """Boolean mask (h, w) from DeepFashion2 polygons [x1, y1, x2, y2, ...]."""
+    from PIL import Image, ImageDraw
+
+    polys = [p for p in polygons if len(p) >= 6]
+    if not polys:
+        return None
+    canvas = Image.new("L", size, 0)
+    draw = ImageDraw.Draw(canvas)
+    for p in polys:
+        draw.polygon([(p[i], p[i + 1]) for i in range(0, len(p) - 1, 2)], fill=1)
+    return np.asarray(canvas, dtype=bool)
+
+
 def prepare(split: str = "validation", max_queries: int | None = None, settings: Settings | None = None) -> dict:
     """Builds the catalog (shop items) and test queries (consumer items) from one DeepFashion2 split."""
     settings = settings or get_settings()
@@ -82,29 +112,19 @@ def prepare(split: str = "validation", max_queries: int | None = None, settings:
 
     shop: dict[str, dict] = {}  # product_id -> product
     consumer: list[dict] = []
-    n_images = 0
-    for anno_path in sorted((src / "annos").glob("*.json")):
-        anno = json.loads(anno_path.read_text(encoding="utf-8"))
-        name = anno_path.stem
-        image = src / "image" / f"{name}.jpg"
-        if not image.is_file():
+    images_seen: set[str] = set()
+    for entry in iter_items(src):
+        images_seen.add(entry["name"])
+        if entry["category"] in excluded:
             continue
-        n_images += 1
-        pair_id = int(anno.get("pair_id", 0))
-        for idx, item in _items(anno):
-            category = normalize_category(item.get("category_name"))
-            if category in excluded:
-                continue
-            style = int(item.get("style", 0))
-            entry = {"image": image, "name": name, "item": idx, "category": category,
-                     "category_raw": item.get("category_name"), "bbox": [float(v) for v in item["bounding_box"]],
-                     "pair_id": pair_id, "style": style}
-            if anno.get("source") == "shop":
-                pid = f"df2-{pair_id}-{style}" if style > 0 else f"df2-{pair_id}-s0-{name}-{idx}"
-                product = shop.setdefault(pid, {"product_id": pid, "entries": []})
-                product["entries"].append(entry)
-            elif style > 0:
-                consumer.append(entry)
+        pair_id, style, name, idx = entry["pair_id"], entry["style"], entry["name"], entry["item"]
+        if entry["source"] == "shop":
+            pid = f"df2-{pair_id}-{style}" if style > 0 else f"df2-{pair_id}-s0-{name}-{idx}"
+            product = shop.setdefault(pid, {"product_id": pid, "entries": []})
+            product["entries"].append(entry)
+        elif style > 0:
+            consumer.append(entry)
+    n_images = len(images_seen)
 
     products = []
     for pid, product in shop.items():

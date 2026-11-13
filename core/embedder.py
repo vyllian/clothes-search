@@ -21,7 +21,8 @@ def l2_normalize(vectors: np.ndarray, eps: float = 1e-12) -> np.ndarray:
 class ImageEmbedder:
     """Wraps an OpenCLIP model; the vector dimension is discovered from the model output."""
 
-    def __init__(self, model_name: str, pretrained: str | None = None, device: str = "cpu", batch_size: int = 16):
+    def __init__(self, model_name: str, pretrained: str | None = None, device: str = "cpu", batch_size: int = 16,
+                 finetuned_weights: str | None = None):
         import open_clip
         import torch
 
@@ -32,6 +33,12 @@ class ImageEmbedder:
 
         kwargs = {"pretrained": pretrained} if pretrained else {}
         model, _, preprocess = open_clip.create_model_and_transforms(model_name, **kwargs)
+        if finetuned_weights:
+            ckpt = torch.load(finetuned_weights, map_location="cpu", weights_only=True)
+            if ckpt.get("meta", {}).get("model") not in (None, model_name):
+                raise ValueError(f"{finetuned_weights} was trained from {ckpt['meta']['model']}, not {model_name}")
+            model.visual.load_state_dict(ckpt["visual"])
+            logger.info("Loaded fine-tuned image encoder from %s (%s)", finetuned_weights, ckpt.get("meta"))
         self.model = model.to(device).eval()
         self.preprocess = preprocess
         self.dim = self._probe_dim()

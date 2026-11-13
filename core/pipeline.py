@@ -78,6 +78,8 @@ class VisionPipeline:
             settings.embedding.pretrained,
             device,
             settings.embedding.batch_size,
+            finetuned_weights=str(settings.resolve_path(settings.embedding.finetuned_weights))
+            if settings.embedding.finetuned_weights else None,
         )
         return cls(embedder, detector, settings)
 

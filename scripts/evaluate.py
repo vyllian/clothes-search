@@ -100,6 +100,7 @@ class SystemSpec:
     pretrained: str | None
     detector_weights: str | None
     modes: list[str]
+    finetuned_weights: str | None = None
 
 
 def default_systems(settings: Settings, prefix: str = "") -> list[SystemSpec]:
@@ -117,6 +118,10 @@ def default_systems(settings: Settings, prefix: str = "") -> list[SystemSpec]:
         SystemSpec("fashionsiglip+yolov8n-fashionpedia", "Marqo-FashionSigLIP + YOLOv8n-seg (Fashionpedia, with shoes)",
                    "products_userseg", siglip, settings.embedding.pretrained, "models/user_yolo_seg/best.pt",
                    ["auto", "user_choice"]),
+        SystemSpec("fashionsiglip-ft-df2+yolov8s-df2",
+                   "Marqo-FashionSigLIP fine-tuned on DeepFashion2 train pairs (training/train_df2.py) + YOLOv8s-seg",
+                   "products_ft", siglip, settings.embedding.pretrained, settings.detector.weights_path,
+                   ["auto", "user_choice", "gt_box", "full_image"], "models/fashionsiglip_df2.pt"),
         SystemSpec("clip-vit-b16 (baseline)", "OpenAI CLIP ViT-B/16, no detector, full photos",
                    "products_clip_b16", "ViT-B-16", "openai", None, ["full_image"]),
     ]
@@ -161,9 +166,11 @@ def evaluate_system(spec: SystemSpec, queries: list[dict], settings: Settings, e
 
     sys_settings = settings.model_copy(deep=True)
     sys_settings.qdrant.collection = spec.collection
-    key = (spec.model_name, spec.pretrained)
+    key = (spec.model_name, spec.pretrained, spec.finetuned_weights)
     if key not in embedders:
-        embedders[key] = ImageEmbedder(spec.model_name, spec.pretrained, settings.resolve_device(), settings.embedding.batch_size)
+        ft = str(settings.resolve_path(spec.finetuned_weights)) if spec.finetuned_weights else None
+        embedders[key] = ImageEmbedder(spec.model_name, spec.pretrained, settings.resolve_device(),
+                                       settings.embedding.batch_size, finetuned_weights=ft)
     embedder = embedders[key]
     detector = None
     if spec.detector_weights:

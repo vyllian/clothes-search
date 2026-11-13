@@ -131,7 +131,9 @@ def cmd_classify(args: argparse.Namespace) -> None:
     settings = get_settings()
     collection = args.collection or settings.qdrant.collection
     field = settings.retrieval.catalog_category_field
-    embedder = ImageEmbedder(settings.embedding.model_name, settings.embedding.pretrained, settings.resolve_device())
+    ft = settings.embedding.finetuned_weights
+    embedder = ImageEmbedder(settings.embedding.model_name, settings.embedding.pretrained, settings.resolve_device(),
+                             finetuned_weights=str(settings.resolve_path(ft)) if ft else None)
     pipeline = VisionPipeline(embedder, None, settings)
     client = create_client(settings)
 
