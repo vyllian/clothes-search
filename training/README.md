@@ -3,7 +3,9 @@
 `train_df2.py` fine-tunes the image encoder of Marqo-FashionSigLIP on DeepFashion2 consumer-to-shop
 pairs (same `pair_id` and `style` > 0). Items are cut out with the same code as the search pipeline
 (`core.detector.extract_item`, parameters from `config/settings.yaml`), using the annotated box and
-polygon. The last `--unfreeze-blocks` blocks + head are trained with the SigLIP sigmoid loss; 5% of the
+polygon. The last `--unfreeze-blocks` blocks + head are trained with a symmetric contrastive (InfoNCE) loss,
+matching how Marqo-FashionSigLIP was trained (its logit_bias is 0, so the SigLIP sigmoid loss with the
+model's own temperature/bias destroys the embedding space; `--loss sigmoid` re-initializes them); 5% of the
 training products are held out for model selection. The DeepFashion2 validation split (our test
 catalog) and LookBench are not used during training.
 

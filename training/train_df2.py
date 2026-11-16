@@ -7,7 +7,7 @@ pad to square), here with the annotated box and polygon instead of the detector 
 
 Training: the text tower and the first blocks of the image encoder stay frozen; the last
 `--unfreeze-blocks` transformer blocks, the final norm and the pooling head are trained with the
-SigLIP sigmoid loss (in-batch negatives, one pair per product per batch). A held-out part of the
+symmetric contrastive loss (in-batch negatives, one pair per product per batch; --loss sigmoid for SigLIP). A held-out part of the
 training split (by product) is used for model selection, so the DeepFashion2 validation split and
 LookBench are never seen during training.
 
@@ -85,27 +85,29 @@ class Cropper:
             return image
 
 
-def make_train_dataset(products: dict, keys: list[str], cropper: Cropper, preprocess, seed: int):
-    import torch
+class PairDataset:
+    """One random (consumer, shop) pair per product; module-level so DataLoader workers can pickle it."""
 
-    class PairDataset(torch.utils.data.Dataset):
-        def __init__(self):
-            self.epoch = 0
+    def __init__(self, products: dict, keys: list[str], cropper: Cropper, preprocess, seed: int):
+        self.products, self.keys, self.cropper, self.preprocess, self.seed = products, keys, cropper, preprocess, seed
+        self.epoch = 0
 
-        def __len__(self):
-            return len(keys)
+    def __len__(self):
+        return len(self.keys)
 
-        def __getitem__(self, i):
-            rng = random.Random(hash((seed, self.epoch, i)))
-            p = products[keys[i]]
-            user, shop = cropper(rng.choice(p["user"])), cropper(rng.choice(p["shop"]))
-            if rng.random() < 0.5:
-                from PIL import ImageOps
+    def __getitem__(self, i):
+        from PIL import ImageOps
 
-                user = ImageOps.mirror(user)
-            return preprocess(user), preprocess(shop)
+        rng = random.Random(hash((self.seed, self.epoch, i)))
+        p = self.products[self.keys[i]]
+        user, shop = self.cropper(rng.choice(p["user"])), self.cropper(rng.choice(p["shop"]))
+        if rng.random() < 0.5:
+            user = ImageOps.mirror(user)
+        return self.preprocess(user), self.preprocess(shop)
 
-    return PairDataset()
+
+def make_train_dataset(products: dict, keys: list[str], cropper: Cropper, preprocess, seed: int) -> PairDataset:
+    return PairDataset(products, keys, cropper, preprocess, seed)
 
 
 # --- model -----------------------------------------------------------------------------------
@@ -123,6 +125,20 @@ def trainable_modules(visual, n_blocks: int) -> list:
     return mods + [visual.ln_post]
 
 
+def contrastive_loss(a, b, logit_scale, logit_bias=None):
+    """Symmetric InfoNCE (CLIP loss): each consumer item must pick its shop item among the batch and vice versa.
+
+    Default, because Marqo-FashionSigLIP was trained with a softmax-type contrastive loss (GCL): its
+    logit_bias is 0 and logit_scale ~92, values that only make sense for a softmax loss.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    logits = a @ b.T * logit_scale.exp().clamp(max=100)  # CLIP clamps the temperature at 100
+    target = torch.arange(len(a), device=a.device)
+    return (F.cross_entropy(logits, target) + F.cross_entropy(logits.T, target)) / 2
+
+
 def sigmoid_loss(a, b, logit_scale, logit_bias):
     """SigLIP loss: positives on the diagonal, every other pair in the batch is a negative."""
     import torch
@@ -135,7 +151,7 @@ def sigmoid_loss(a, b, logit_scale, logit_bias):
 
 @np.errstate(all="ignore")
 def evaluate(model, products: dict, keys: list[str], cropper, preprocess, device, max_queries: int, seed: int,
-             batch_size: int) -> dict:
+             batch_size: int, loss_fn=contrastive_loss) -> dict:
     """Consumer -> shop retrieval among the held-out products: Recall@1/5/10 by product."""
     import torch
 
@@ -175,7 +191,7 @@ def evaluate(model, products: dict, keys: list[str], cropper, preprocess, device
                 continue
             a = torch.from_numpy(q[[j for j, _ in chunk]]).to(device)
             b = torch.from_numpy(g[[m for _, m in chunk]]).to(device)
-            val_losses.append(sigmoid_loss(a, b, model.logit_scale, getattr(model, "logit_bias", None)).item())
+            val_losses.append(loss_fn(a, b, model.logit_scale, getattr(model, "logit_bias", None)).item())
     ranks = []
     for vec, (target, _) in zip(q, queries):
         order = gallery_keys[np.argsort(-(g @ vec))]
@@ -213,6 +229,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=None, help="default: catalog.seed from config")
+    parser.add_argument("--loss", choices=("contrastive", "sigmoid"), default="contrastive",
+                        help="contrastive = symmetric InfoNCE (default); sigmoid = SigLIP loss (temperature/bias "
+                             "re-initialized to 10/-10 when the model's bias is 0)")
     parser.add_argument("--init-from", default=None,
                         help="continue from a saved checkpoint (best_/last_visual.pt) instead of the pretrained weights")
     args = parser.parse_args(argv)
@@ -252,6 +271,15 @@ def main(argv: list[str] | None = None) -> None:
             if getattr(model, "logit_bias", None) is not None and init_meta.get("logit_bias") is not None:
                 model.logit_bias.fill_(init_meta["logit_bias"])
         logger.info("Initialized from %s (epoch %s)", args.init_from, init_meta.get("epoch"))
+    loss_fn = contrastive_loss if args.loss == "contrastive" else sigmoid_loss
+    if args.loss == "sigmoid" and init_meta is None and abs(float(getattr(model, "logit_bias", 0.0) or 0.0)) < 1e-6:
+        # Model not trained with a sigmoid loss: with bias 0 and scale ~92 every negative pair gets a huge
+        # loss and the embedding space is pushed apart. Use the SigLIP paper initialization instead.
+        with torch.no_grad():
+            model.logit_scale.fill_(math.log(10.0))
+            if getattr(model, "logit_bias", None) is not None:
+                model.logit_bias.fill_(-10.0)
+        logger.info("Sigmoid loss: logit_scale/bias re-initialized to 10/-10")
     model = model.to(device)
     for p in model.parameters():
         p.requires_grad = False
@@ -279,7 +307,8 @@ def main(argv: list[str] | None = None) -> None:
     scaler = torch.amp.GradScaler(enabled=device.type == "cuda")
 
     def run_eval(tag: str) -> dict:
-        m = evaluate(model, products, val_keys, cropper, preprocess, device, args.val_max_queries, seed, args.batch_size)
+        m = evaluate(model, products, val_keys, cropper, preprocess, device, args.val_max_queries, seed, args.batch_size,
+                     loss_fn=loss_fn)
         logger.info("%s: held-out R@1=%.3f R@5=%.3f R@10=%.3f (%d queries)", tag, m["recall@1"], m["recall@5"],
                     m["recall@10"], m["queries"])
         return m
@@ -302,7 +331,7 @@ def main(argv: list[str] | None = None) -> None:
             with torch.autocast(device.type, enabled=device.type == "cuda"):
                 a = torch.nn.functional.normalize(model.encode_image(users), dim=-1)
                 b = torch.nn.functional.normalize(model.encode_image(shops), dim=-1)
-                loss = sigmoid_loss(a.float(), b.float(), model.logit_scale, getattr(model, "logit_bias", None))
+                loss = loss_fn(a.float(), b.float(), model.logit_scale, getattr(model, "logit_bias", None))
             optimizer.zero_grad(set_to_none=True)
             scaler.scale(loss).backward()
             scaler.step(optimizer)
