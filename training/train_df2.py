@@ -12,7 +12,9 @@ training split (by product) is used for model selection, so the DeepFashion2 val
 LookBench are never seen during training.
 
 Output (`--out`): best_visual.pt (image encoder weights, loaded via `embedding.finetuned_weights`),
-history.json (validation metrics per epoch, arguments, seed).
+history.json (held-out Recall@1/5/10 and loss of the pretrained model and of every epoch, training
+loss every 50 steps, arguments, seed). Plots and a base-vs-fine-tuned table: training/plot_history.py.
+--init-from <checkpoint> continues training from a saved epoch (history of the earlier run is kept).
 
 Usage (Kaggle notebook, GPU):
   !python training/train_df2.py --data-root /kaggle/input/deepfashion2 --out /kaggle/working/ft
@@ -153,6 +155,27 @@ def evaluate(model, products: dict, keys: list[str], cropper, preprocess, device
 
     g, q = embed(gallery), embed(queries)
     gallery_keys = np.array([k for k, _ in gallery])
+
+    # Held-out SigLIP loss (same definition as training): one consumer/shop pair per product,
+    # batches of `batch_size`. Compared with the training loss it shows over-/under-fitting.
+    first_shop = {}
+    for i, k in enumerate(gallery_keys):
+        first_shop.setdefault(k, i)
+    pairs, seen = [], set()
+    for j, (k, _) in enumerate(queries):
+        if k not in seen and k in first_shop:
+            seen.add(k)
+            pairs.append((j, first_shop[k]))
+    order = random.Random(seed).sample(pairs, len(pairs))
+    val_losses = []
+    with torch.no_grad():
+        for i in range(0, len(order), batch_size):
+            chunk = order[i : i + batch_size]
+            if len(chunk) < 2:
+                continue
+            a = torch.from_numpy(q[[j for j, _ in chunk]]).to(device)
+            b = torch.from_numpy(g[[m for _, m in chunk]]).to(device)
+            val_losses.append(sigmoid_loss(a, b, model.logit_scale, getattr(model, "logit_bias", None)).item())
     ranks = []
     for vec, (target, _) in zip(q, queries):
         order = gallery_keys[np.argsort(-(g @ vec))]
@@ -162,7 +185,8 @@ def evaluate(model, products: dict, keys: list[str], cropper, preprocess, device
         ranks.append(int(hit[0]) + 1 if len(hit) else None)
     rec = lambda k: float(np.mean([r is not None and r <= k for r in ranks]))  # noqa: E731
     return {"queries": len(queries), "gallery_images": len(gallery), "products": len(keys),
-            "recall@1": rec(1), "recall@5": rec(5), "recall@10": rec(10)}
+            "recall@1": rec(1), "recall@5": rec(5), "recall@10": rec(10),
+            "val_loss": float(np.mean(val_losses)) if val_losses else None}
 
 
 # --- main ------------------------------------------------------------------------------------
@@ -189,6 +213,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--max-steps", type=int, default=None)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--seed", type=int, default=None, help="default: catalog.seed from config")
+    parser.add_argument("--init-from", default=None,
+                        help="continue from a saved checkpoint (best_/last_visual.pt) instead of the pretrained weights")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -213,6 +239,19 @@ def main(argv: list[str] | None = None) -> None:
     logger.info("Products with pairs: %d train / %d held-out", len(train_keys), len(val_keys))
 
     model, _, preprocess = open_clip.create_model_and_transforms(model_name)
+    init_meta = None
+    if args.init_from:
+        ckpt = torch.load(args.init_from, map_location="cpu", weights_only=True)
+        if ckpt["meta"]["model"] != model_name:
+            raise ValueError(f"{args.init_from} was trained from {ckpt['meta']['model']}, not {model_name}")
+        model.visual.load_state_dict(ckpt["visual"])
+        init_meta = ckpt["meta"]
+        with torch.no_grad():  # loss temperature/bias are trained too (not part of the image encoder)
+            if init_meta.get("logit_scale") is not None:
+                model.logit_scale.fill_(init_meta["logit_scale"])
+            if getattr(model, "logit_bias", None) is not None and init_meta.get("logit_bias") is not None:
+                model.logit_bias.fill_(init_meta["logit_bias"])
+        logger.info("Initialized from %s (epoch %s)", args.init_from, init_meta.get("epoch"))
     model = model.to(device)
     for p in model.parameters():
         p.requires_grad = False
@@ -245,7 +284,13 @@ def main(argv: list[str] | None = None) -> None:
                     m["recall@10"], m["queries"])
         return m
 
-    history = {"args": vars(args), "seed": seed, "model": model_name, "epochs": [], "pretrained": run_eval("pretrained")}
+    history = {"args": vars(args), "seed": seed, "model": model_name, "epochs": [], "steps": [],
+               "pretrained": run_eval("pretrained" if init_meta is None else "start (init-from)")}
+    if init_meta is not None:
+        # Continuation run: keep the earlier history so plots show the whole training from the base model.
+        prev = Path(args.init_from).with_name("history.json")
+        history["init_from"] = {"checkpoint": args.init_from, "meta": init_meta,
+                                "previous": json.loads(prev.read_text(encoding="utf-8")) if prev.is_file() else None}
     best = history["pretrained"]["recall@5"]
     step, start = 0, time.perf_counter()
     for epoch in range(args.epochs):
@@ -268,13 +313,19 @@ def main(argv: list[str] | None = None) -> None:
             if step % 50 == 0:
                 logger.info("epoch %d step %d/%s loss %.4f (%.1f steps/s)", epoch + 1, step, total,
                             float(np.mean(losses[-50:])), step / (time.perf_counter() - start))
+                history["steps"].append({"step": step, "epoch": epoch + 1, "loss": float(np.mean(losses[-50:])),
+                                         "lr": scheduler.get_last_lr()[0]})
             if args.max_steps and step >= args.max_steps:
                 break
-        metrics = {"epoch": epoch + 1, "loss": float(np.mean(losses)) if losses else None, **run_eval(f"epoch {epoch + 1}")}
+        metrics = {"epoch": epoch + 1, "loss": float(np.mean(losses)) if losses else None,
+                   "elapsed_s": round(time.perf_counter() - start, 1), **run_eval(f"epoch {epoch + 1}")}
         history["epochs"].append(metrics)
+        bias = getattr(model, "logit_bias", None)
         ckpt = {"visual": model.visual.state_dict(),
-                "meta": {"model": model_name, "epoch": epoch + 1, "seed": seed, "held_out": metrics,
-                         "unfreeze_blocks": args.unfreeze_blocks}}
+                "meta": {"model": model_name, "epoch": epoch + 1 + (init_meta or {}).get("epoch", 0), "seed": seed,
+                         "held_out": metrics, "unfreeze_blocks": args.unfreeze_blocks,
+                         "logit_scale": float(model.logit_scale.item()),
+                         "logit_bias": float(bias.item()) if bias is not None else None}}
         torch.save(ckpt, out / "last_visual.pt")
         if metrics["recall@5"] > best:
             best = metrics["recall@5"]

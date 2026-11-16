@@ -36,6 +36,19 @@ The log prints held-out Recall@1/5/10 of the pretrained model first, then after 
 `best_visual.pt` is written only when an epoch beats the pretrained model (`last_visual.pt` always).
 Quick check before a long run: add `--max-products 2000 --epochs 1`.
 
+Base vs fine-tuned table and plots (held-out Recall@1/5/10 per epoch with epoch 0 = pretrained model,
+training and held-out loss), plus a short reading of the trend (keep training / levelled off / over-fitting):
+
+```bash
+python training/plot_history.py /kaggle/working/ft/history.json   # -> ft/plots/{recall,loss}.png, metrics.md/.csv
+```
+
+Run the full training as **Save Version → Save & Run All**: it runs in the background and keeps
+`/kaggle/working` as the version's Output. An interactive session loses `/tmp` (the data) and
+`/kaggle/working` when it ends, so all cells must then run again. To train further later, add the
+previous version's Output as Input and continue with
+`--init-from /kaggle/input/<notebook>/ft/last_visual.pt` (the earlier epochs stay in the plots).
+
 ## 4. Back on the laptop
 
 Download `best_visual.pt` to `models/fashionsiglip_df2.pt` (and `history.json` to `results/finetune/`),
