@@ -63,6 +63,10 @@ def verdict(base: dict, epochs: list[dict]) -> str:
     best = max(epochs, key=lambda e: e["recall@5"])
     lines = [f"Best epoch {best['epoch']}: held-out R@5 {best['recall@5']:.3f} vs base {base['recall@5']:.3f} "
              f"({best['recall@5'] - base['recall@5']:+.3f})."]
+    if best["recall@5"] < base["recall@5"] - 0.005:
+        lines.append("Every epoch is worse than the pretrained model, already after the first one: the training "
+                     "setup is wrong (loss, learning rate), not the number of epochs. Do not use these weights.")
+        return " ".join(lines)
     if len(epochs) >= 2:
         last, prev = epochs[-1], epochs[-2]
         d = last["recall@5"] - prev["recall@5"]
