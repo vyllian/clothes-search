@@ -33,7 +33,6 @@ import numpy as np
 
 from core.catalog import normalize_category
 from core.config import Settings, get_settings
-from core.lookbench import data_dir, products_file, queries_file
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +40,8 @@ SOURCE = {"dataset": "DeepFashion2", "url": "https://github.com/switchablenorms/
 
 
 def raw_dir(split: str, settings: Settings | None = None) -> Path:
+    from core.lookbench import data_dir  # lazy: training on Kaggle imports this module without qdrant_client
+
     return data_dir(settings) / "raw" / split
 
 
@@ -98,6 +99,8 @@ def item_mask(polygons: list[list[float]], size: tuple[int, int]) -> np.ndarray 
 
 def prepare(split: str = "validation", max_queries: int | None = None, settings: Settings | None = None) -> dict:
     """Builds the catalog (shop items) and test queries (consumer items) from one DeepFashion2 split."""
+    from core.lookbench import data_dir, products_file, queries_file
+
     settings = settings or get_settings()
     seed = settings.catalog.seed
     excluded = {c.lower() for c in settings.catalog.excluded_categories}
