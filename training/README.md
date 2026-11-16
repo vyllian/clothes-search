@@ -43,6 +43,13 @@ training and held-out loss), plus a short reading of the trend (keep training / 
 python training/plot_history.py /kaggle/working/ft/history.json   # -> ft/plots/{recall,loss}.png, metrics.md/.csv
 ```
 
+Visual comparison of both models on the same held-out photos (summary bars, Recall@K curve,
+per-category Recall@5, example grids with the item outlined and the top-5 of each model):
+
+```bash
+python training/compare_models.py --data-root /tmp/df2 --run /kaggle/working/ft   # -> ft/compare/
+```
+
 Run the full training as **Save Version → Save & Run All**: it runs in the background and keeps
 `/kaggle/working` as the version's Output. An interactive session loses `/tmp` (the data) and
 `/kaggle/working` when it ends, so all cells must then run again. To train further later, add the
