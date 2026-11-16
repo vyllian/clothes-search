@@ -14,7 +14,7 @@ The notebook [kaggle_df2.ipynb](kaggle_df2.ipynb) runs the steps below.
 - New Notebook → Settings: **Accelerator GPU** (T4 ×2 or P100), **Internet on**.
 - Add-ons → Secrets: `DF2_ZIP_PASSWORD` (the password from the DeepFashion2 authors). The password
   stays in Kaggle secrets and is never written to the notebook.
-- If the GitHub repository is private, also add a secret `GITHUB_TOKEN` (read-only token), or upload
+- If the GitHub repository is private, also add a secret `GH_TOKEN` (or `GITHUB_TOKEN`; fine-grained, this repository only, Contents: read-only), or upload
   the folders `core/`, `config/`, `training/` as a private Kaggle dataset instead of cloning.
 
 ## 2. Data
