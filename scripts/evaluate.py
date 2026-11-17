@@ -18,6 +18,7 @@ vector. Results: results/eval/{metrics.csv, metrics.json, per_query.csv, by_cate
 Usage:
   uv run python -m scripts.evaluate                       # all systems whose collections exist
   uv run python -m scripts.evaluate --limit 100           # quick run on the first 100 queries
+  uv run python -m scripts.evaluate --sample 2000         # seeded random sample (large query sets, e.g. DeepFashion2)
   uv run python -m scripts.evaluate --check-repro 100     # + re-run 100 queries, compare metrics
 """
 
@@ -303,7 +304,7 @@ def write_report(out: Path, metrics: dict, cats: dict, env: dict, manifest: dict
         "# Retrieval quality evaluation",
         "",
         f"Generated: {time.strftime('%Y-%m-%d %H:%M')} · seed {env['seed']} · K = {K} · "
-        f"queries: {metrics[next(iter(metrics))]['n_queries']} ({_dataset_name(manifest)}; split: {env['split']})",
+        f"queries: {metrics[next(iter(metrics))]['n_queries']} ({_dataset_name(manifest)}; split: {env['split']}" + (f", random sample of {env['sample']} (seed {env['seed']})" if env.get('sample') else "") + ")",
         "",
         f"Retrieval settings: `{json.dumps(env['config']['retrieval'])}`",
         "",
@@ -377,7 +378,9 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--check-repro", type=int, default=0, metavar="N",
                         help="re-run the first system on N queries and compare metrics")
     parser.add_argument("--split", choices=["all", "dev", "test"], default="all",
-                        help=f"query subset: dev ({DEV_FRACTION:.0%} of target products, for tuning) / test / all")
+                        help=f"query subset: dev ({DEV_FRACTION * 100:.0f}%% of target products, for tuning) / test / all")
+    parser.add_argument("--sample", type=int, default=None, metavar="N",
+                        help="evaluate a random sample of N queries (fixed by catalog.seed, same for every system)")
     parser.add_argument("--collection-prefix", default="",
                         help='prefix of the Qdrant collections, e.g. "df2_" for DeepFashion2 (data dir via CS_CATALOG__DATA_DIR)')
     parser.add_argument("--out", default=str(PROJECT_ROOT / "results" / "eval"))
@@ -393,6 +396,10 @@ def main(argv: list[str] | None = None) -> None:
         pass
 
     queries = split_queries(lookbench.load_queries(settings), args.split, settings.catalog.seed)
+    if args.sample and args.sample < len(queries):
+        rng = np.random.default_rng(settings.catalog.seed)
+        keep = np.sort(rng.choice(len(queries), size=args.sample, replace=False))
+        queries = [queries[i] for i in keep]
     if args.limit:
         queries = queries[: args.limit]
     products = lookbench.load_products(settings=settings)
@@ -439,7 +446,7 @@ def main(argv: list[str] | None = None) -> None:
     env = {"seed": seed, "hardware": hardware(), "versions": versions(settings.qdrant.url),
            "config": {"detector": settings.detector.model_dump(), "embedding": settings.embedding.model_dump(),
                       "hnsw": settings.qdrant.hnsw.model_dump(), "retrieval": settings.retrieval.model_dump()},
-           "split": args.split}
+           "split": args.split, "sample": args.sample}
     manifest_path = lookbench.data_dir(settings) / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
 
