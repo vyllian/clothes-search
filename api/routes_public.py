@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from api.errors import ApiError
 from api.params import parse_box, parse_item_id, parse_json_object, parse_k, read_upload
-from api.schemas import DetectedItem, DetectResponse, HealthResponse, SearchResponse
+from api.schemas import DetectedItem, DetectResponse, FilterOptions, HealthResponse, SearchResponse
 from api.services import Services
 from core.detector import select_detection
 from core.search import build_filter
@@ -144,6 +144,27 @@ def search(
         processing_time_ms=round(elapsed, 1),
         timings_ms=timer.as_dict(),
     )
+
+
+@router.get("/filters", response_model=FilterOptions, tags=["search"], summary="Filter values present in the catalog")
+def filter_options(request: Request):
+    """Values for the search filters (e.g. dropdowns in a UI): keyword fields with the values that
+    occur in the catalog and numeric fields with their range. Bool fields are not listed."""
+    services = _services(request)
+    settings = services.settings
+    values: dict[str, list[str]] = {}
+    ranges: dict[str, list[float]] = {}
+    if services.indexer.collection_exists():
+        for name, ftype in settings.search.filter_fields.items():
+            if ftype == "keyword":
+                values[name] = services.indexer.field_values(name)
+            elif ftype in ("float", "integer"):
+                bounds = services.indexer.field_range(name)
+                if bounds is not None:
+                    ranges[name] = list(bounds)
+    return FilterOptions(values=values, ranges=ranges, collection=settings.qdrant.collection,
+                         embedding_model=settings.embedding.model_name,
+                         finetuned_weights=settings.embedding.finetuned_weights)
 
 
 @router.get("/health", response_model=HealthResponse, tags=["service"], summary="Service and Qdrant status")

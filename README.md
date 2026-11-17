@@ -7,12 +7,13 @@ catalog in Qdrant (HNSW, dot product on L2-normalized vectors) with optional met
 The store is simulated: the catalog is built from the public LookBench dataset.
 
 > Status: stages 1–6 done (pipeline, catalog import, filtered search, REST API, evaluation and benchmarks).
-> Web UI (PoC) — planned.
+> Web UI (PoC) — done: http://localhost:8000/ui/ (see [Web UI](#web-ui-poc)).
 
 ## Layout
 
 ```
 api/        REST API (FastAPI): routes, validation, errors, API-key security, detection cache
+web/        web UI (PoC): static page served by the API at /ui
 core/       config, image_io, categories, detector, embedder, pipeline, catalog, ingest, indexer, search, lookbench
 scripts/    import_catalog, evaluate (retrieval quality), benchmark (API latency, scale), environment
 tests/      unit tests (fake models, in-memory Qdrant) and an integration test
@@ -78,6 +79,7 @@ Interactive docs: http://localhost:8000/docs
 | `PUT /products/{id}` | API key | replace images and/or update metadata (`null` removes a field) |
 | `DELETE /products/{id}` | API key | remove a product from the index |
 | `POST /catalog/import` | API key | batch indexing from LookBench |
+| `GET /filters` | public | filter values present in the catalog (categories, colors, brands, ...) and the price range |
 | `GET /health` | public | API, Qdrant and model status (503 if Qdrant is unavailable) |
 | `GET /images/{image_url}` | public | catalog product images |
 
@@ -112,6 +114,24 @@ uv run python -m scripts.evaluate --collection-prefix df2_ --systems "fashionsig
 Catalog = shop items (product `df2-<pair_id>-<style>`, shop items with style 0 kept as distractors),
 queries = consumer items with style > 0 (official retrieval protocol: same `pair_id` and `style`).
 Images are hard-linked from the raw split, so no extra disk space is used on the same drive.
+
+## Web UI (PoC)
+
+A single static page (`web/`, plain HTML/CSS/JS, no build step) served by the same API process:
+
+```powershell
+uv run uvicorn api.main:app --port 8000
+# open http://localhost:8000/  (redirects to /ui/)
+```
+
+Flow: upload a photo (file picker, drag and drop or Ctrl+V) → `POST /detect` draws the detected items
+on the photo and lists them in a dropdown (plus "whole photo") → choose an item (dropdown, box or
+thumbnail) and optional filters (category, brand, colors, price range, number of results) →
+`POST /search` shows the products with their image, category, color, brand, price, similarity and
+the time per stage. Filter values come from `GET /filters`, so the page works with any collection
+(e.g. `CS_QDRANT__COLLECTION=df2_products` together with `CS_CATALOG__DATA_DIR=data/deepfashion2`,
+or the fine-tuned model via `CS_EMBEDDING__FINETUNED_WEIGHTS`). An expired `image_id` is detected again
+transparently. The page uses only public endpoints; the admin API is not exposed in the UI.
 
 ## Evaluation and benchmarks
 

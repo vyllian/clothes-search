@@ -9,8 +9,11 @@ from __future__ import annotations
 import logging
 import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from api.errors import install_error_handlers
 from api.routes_admin import router as admin_router
@@ -19,6 +22,8 @@ from api.services import Services, build_services
 from core.config import Settings, get_settings
 
 logger = logging.getLogger("api")
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
@@ -55,6 +60,15 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     app.include_router(public_router)
     app.include_router(admin_router)
+
+    # Web UI (PoC): a static page that only calls the public endpoints above.
+    if WEB_DIR.is_dir():
+        app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")
+
+        @app.get("/", include_in_schema=False)
+        def root():
+            return RedirectResponse("/ui/")
+
     return app
 
 

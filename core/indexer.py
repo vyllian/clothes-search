@@ -148,3 +148,21 @@ class Indexer:
 
     def count(self) -> int:
         return self.client.count(self.collection, exact=True).count
+
+    def field_values(self, field: str, limit: int = 100) -> list[str]:
+        """Distinct values of an indexed keyword field, most frequent first (Qdrant facet)."""
+        hits = self.client.facet(self.collection, key=field, limit=limit, exact=False).hits
+        return [str(h.value) for h in hits]
+
+    def field_range(self, field: str) -> tuple[float, float] | None:
+        """Min and max of an indexed numeric field (ordered scroll), None if no point has it."""
+        ends = []
+        for direction in (models.Direction.ASC, models.Direction.DESC):
+            points, _ = self.client.scroll(
+                self.collection, limit=1, with_payload=[field], with_vectors=False,
+                order_by=models.OrderBy(key=field, direction=direction),
+            )
+            if not points or points[0].payload.get(field) is None:
+                return None
+            ends.append(float(points[0].payload[field]))
+        return ends[0], ends[1]

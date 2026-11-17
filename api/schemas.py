@@ -74,3 +74,11 @@ class ImportResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: Literal["ok", "degraded"]
     components: dict
+
+
+class FilterOptions(BaseModel):
+    values: dict[str, list[str]] = Field(description="Keyword filter fields -> values present in the catalog, most frequent first")
+    ranges: dict[str, list[float]] = Field(description="Numeric filter fields -> [min, max] in the catalog")
+    collection: str
+    embedding_model: str
+    finetuned_weights: str | None = Field(None, description="Fine-tuned image encoder weights, null = base model")

@@ -264,3 +264,31 @@ def test_add_product_validation(client):
 def test_images_endpoint_blocks_traversal(client):
     assert client.get("/images/../pyproject.toml").status_code == 404
     assert client.get("/images/catalog/images/../../manifest.json").status_code == 404
+
+
+# --- filter options and web UI -------------------------------------------------------------------
+
+
+def test_filter_options_list_catalog_values(catalog):
+    r = catalog.get("/filters")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert sorted(body["values"]["category"]) == ["coat", "pants"]
+    assert body["values"]["brand"] == ["B"]
+    assert body["ranges"]["price"] == [40.0, 120.0]
+    assert "synthetic" not in body["values"]
+    assert body["finetuned_weights"] is None
+
+
+def test_filter_options_of_empty_catalog(client):
+    r = client.get("/filters")
+    assert r.status_code == 200
+    assert all(v == [] for v in r.json()["values"].values()) and r.json()["ranges"] == {}
+
+
+def test_web_ui_is_served(client):
+    r = client.get("/", follow_redirects=False)
+    assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"
+    page = client.get("/ui/")
+    assert page.status_code == 200 and "Пошук одягу" in page.text
+    assert client.get("/ui/app.js").status_code == 200
