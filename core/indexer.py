@@ -7,9 +7,10 @@ Point ids are deterministic (UUIDv5 of product id + image index), so re-indexing
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -166,3 +167,84 @@ class Indexer:
                 return None
             ends.append(float(points[0].payload[field]))
         return ends[0], ends[1]
+
+
+class FileIndexer:
+    """Drop-in replacement for `Indexer` during ingestion that writes points to files instead of Qdrant.
+
+    Used to embed a large catalog on a GPU machine without a Qdrant server (Kaggle): every
+    `upsert` appends one shard - `vectors_<n>.npy` (float16) + `points_<n>.jsonl` (product id, image
+    index, payload) in the same order. Resumable: ids already written are reported by
+    `existing_point_ids`. `load_exported` upserts the shards into a real collection.
+    """
+
+    def __init__(self, out_dir, settings: Settings):
+        from pathlib import Path
+
+        self.out = Path(out_dir)
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.settings = settings
+        self.collection = f"file:{self.out}"
+        self._ids: set[str] = set()
+        self._shard = 0
+        for f in sorted(self.out.glob("points_*.jsonl")):
+            self._shard = max(self._shard, int(f.stem.split("_")[1]) + 1)
+            with f.open(encoding="utf-8") as fh:
+                for line in fh:
+                    rec = json.loads(line)
+                    self._ids.add(point_id(rec["product_id"], rec["image_index"]))
+
+    def ensure_collection(self, dim: int, recreate: bool = False) -> None:
+        if recreate:
+            for f in [*self.out.glob("points_*.jsonl"), *self.out.glob("vectors_*.npy")]:
+                f.unlink()
+            self._ids.clear()
+            self._shard = 0
+        (self.out / "info.json").write_text(json.dumps({"dim": dim}), encoding="utf-8")
+
+    def upsert(self, items: Sequence[IndexItem], wait: bool = True) -> None:
+        if not items:
+            return
+        name = f"{self._shard:05d}"
+        np.save(self.out / f"vectors_{name}.npy", np.stack([np.asarray(it.vector, dtype=np.float16) for it in items]))
+        with (self.out / f"points_{name}.jsonl").open("w", encoding="utf-8") as fh:
+            for it in items:
+                fh.write(json.dumps({"product_id": it.product_id, "image_index": it.image_index, "payload": it.payload},
+                                    ensure_ascii=False) + "\n")
+        self._ids.update(point_id(it.product_id, it.image_index) for it in items)
+        self._shard += 1
+
+    def existing_point_ids(self, ids: Sequence[str]) -> set[str]:
+        return {i for i in ids if i in self._ids}
+
+    def count(self) -> int:
+        return len(self._ids)
+
+
+def iter_exported(export_dir) -> Iterator[list[IndexItem]]:
+    """Shards written by `FileIndexer`, one list of items per shard (vectors re-normalized to unit length)."""
+    from pathlib import Path
+
+    root = Path(export_dir)
+    for points_file in sorted(root.glob("points_*.jsonl")):
+        vectors = np.load(root / f"vectors_{points_file.stem.split('_')[1]}.npy").astype(np.float32)
+        vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)  # float16 rounding
+        with points_file.open(encoding="utf-8") as fh:
+            recs = [json.loads(line) for line in fh]
+        if len(recs) != len(vectors):
+            raise ValueError(f"{points_file.name}: {len(recs)} points but {len(vectors)} vectors")
+        yield [IndexItem(r["product_id"], r["image_index"], v, r["payload"]) for r, v in zip(recs, vectors)]
+
+
+def load_exported(export_dir, indexer: Indexer, recreate: bool = False) -> int:
+    """Upserts an export of `FileIndexer` into a Qdrant collection; returns the number of points."""
+    from pathlib import Path
+
+    info = json.loads((Path(export_dir) / "info.json").read_text(encoding="utf-8"))
+    indexer.ensure_collection(int(info["dim"]), recreate=recreate)
+    n = 0
+    for items in iter_exported(export_dir):
+        for i in range(0, len(items), 256):
+            indexer.upsert(items[i:i + 256])
+        n += len(items)
+    return n

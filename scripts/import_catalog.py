@@ -16,6 +16,12 @@ Usage:
   uv run python -m scripts.import_catalog clone --source products --target products_hnsw
   uv run python -m scripts.import_catalog classify [--collection products]
 
+Real shop catalog (H&M + Myntra), embedded on a Kaggle GPU (training/kaggle_shops.ipynb):
+  $env:CS_CATALOG__DATA_DIR="data/shops"; $env:CS_QDRANT__COLLECTION="shops_ft"
+  uv run python -m scripts.import_catalog prepare-shops --search-root /kaggle/input     # on Kaggle
+  uv run python -m scripts.import_catalog index --no-synthetic --export-dir vectors      # on Kaggle
+  uv run python -m scripts.import_catalog load --dir data/shops/vectors --recreate      # locally
+
 DeepFashion2 (unpacked manually to data/deepfashion2/raw/<split>/{image,annos}):
   $env:CS_CATALOG__DATA_DIR="data/deepfashion2"; $env:CS_QDRANT__COLLECTION="df2_products"
   uv run python -m scripts.import_catalog prepare-df2 --split validation [--max-queries 2000]
@@ -29,6 +35,7 @@ import json
 import logging
 import sys
 import time
+from pathlib import Path
 
 from core import lookbench
 from core.config import PROJECT_ROOT, get_settings
@@ -47,7 +54,12 @@ def cmd_index(args: argparse.Namespace) -> None:
     logger.info("Indexing %d products / %d images into '%s'", len(products), total_images, settings.qdrant.collection)
 
     pipeline = VisionPipeline.from_settings(settings)
-    indexer = Indexer(create_client(settings), settings)
+    if args.export_dir:  # no Qdrant: write vectors + payloads to files (load them later with `load`)
+        from core.indexer import FileIndexer
+
+        indexer = FileIndexer(args.export_dir, settings)
+    else:
+        indexer = Indexer(create_client(settings), settings)
     indexer.ensure_collection(pipeline.dim, recreate=args.recreate)
 
     start = time.perf_counter()
@@ -59,17 +71,43 @@ def cmd_index(args: argparse.Namespace) -> None:
         seed=settings.catalog.seed,
         batch_size=settings.embedding.batch_size,
         skip_existing=args.skip_existing,
+        add_synthetic=not args.no_synthetic,
         total=total_images,
     )
     elapsed = time.perf_counter() - start
     result = {**report.as_dict(), "elapsed_s": round(elapsed, 1), "collection": settings.qdrant.collection,
               "collection_points": indexer.count()}
-    out = PROJECT_ROOT / "results" / f"index_report_{settings.qdrant.collection}.json"
+    name = "export" if args.export_dir else settings.qdrant.collection
+    out = (Path(args.export_dir) if args.export_dir else PROJECT_ROOT / "results") / f"index_report_{name}.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     logger.info(
         "Done: %d images indexed, %d skipped, %d errors in %.0fs (collection: %d points). Report: %s",
         report.indexed_images, report.skipped_images, len(report.errors), elapsed, result["collection_points"], out,
     )
+
+
+def cmd_load(args: argparse.Namespace) -> None:
+    """Upserts vectors exported by `index --export-dir` (e.g. computed on a Kaggle GPU) into Qdrant."""
+    from core.indexer import Indexer, create_client, load_exported
+
+    settings = get_settings()
+    indexer = Indexer(create_client(settings), settings)
+    start = time.perf_counter()
+    n = load_exported(args.dir, indexer, recreate=args.recreate)
+    logger.info("Loaded %d points from %s into '%s' in %.0fs (collection: %d points)",
+                n, args.dir, settings.qdrant.collection, time.perf_counter() - start, indexer.count())
+
+
+def cmd_prepare_shops(args: argparse.Namespace) -> None:
+    from core import shops
+
+    root = Path(args.search_root) if args.search_root else None
+    hm = Path(args.hm) if args.hm else (shops.find_source(root, "articles.csv") if root else None)
+    myntra = Path(args.myntra) if args.myntra else (shops.find_source(root, "styles.csv") if root else None)
+    logger.info("H&M: %s; Myntra: %s", hm, myntra)
+    manifest = shops.prepare(hm, myntra, args.max_per_source, args.max_side, args.workers)
+    print(json.dumps({k: v for k, v in manifest.items() if k != "categories"}, indent=2, ensure_ascii=False))
 
 
 def cmd_clone(args: argparse.Namespace) -> None:
@@ -176,6 +214,18 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--recreate", action="store_true", help="drop and re-create the collection")
     p.add_argument("--skip-existing", action="store_true", help="skip images already in the collection")
     p.add_argument("--limit", type=int, default=None, help="index only the first N products")
+    p.add_argument("--export-dir", default=None, help="write vectors + payloads to this folder instead of Qdrant")
+    p.add_argument("--no-synthetic", action="store_true", help="do not generate missing brand/price (real shop data)")
+    p = sub.add_parser("load", help="upsert vectors exported with `index --export-dir` into Qdrant")
+    p.add_argument("--dir", required=True)
+    p.add_argument("--recreate", action="store_true")
+    p = sub.add_parser("prepare-shops", help="build the real shop catalog (H&M + Myntra)")
+    p.add_argument("--hm", default=None, help="folder with H&M articles.csv and images/")
+    p.add_argument("--myntra", default=None, help="folder with Myntra styles.csv, styles/ and images/")
+    p.add_argument("--search-root", default=None, help="find both sources under this folder (e.g. /kaggle/input)")
+    p.add_argument("--max-per-source", type=int, default=None, help="seeded sample of N products per source")
+    p.add_argument("--max-side", type=int, default=512, help="longer side of the copied catalog images")
+    p.add_argument("--workers", type=int, default=8)
     p = sub.add_parser("clone", help="copy a collection into one with forced HNSW indexing")
     p.add_argument("--source", default="products")
     p.add_argument("--target", default="products_hnsw")
@@ -198,6 +248,10 @@ def main(argv: list[str] | None = None) -> None:
         lookbench.prepare(args.noise_limit)
     elif args.cmd == "clone":
         cmd_clone(args)
+    elif args.cmd == "load":
+        cmd_load(args)
+    elif args.cmd == "prepare-shops":
+        cmd_prepare_shops(args)
     else:
         cmd_index(args)
 

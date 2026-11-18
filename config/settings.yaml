@@ -67,6 +67,7 @@ search:
     material: keyword
     style: keyword
     source_dataset: keyword
+    gender: keyword
     synthetic: bool
 
 retrieval:
