@@ -8,13 +8,13 @@ The store is simulated: the catalog is built from the public LookBench dataset.
 
 > Status: stages 1–6 done (pipeline, catalog import, filtered search, REST API, evaluation and benchmarks),
 > fine-tuning on DeepFashion2 and the final evaluation on two datasets done.
-> Web UI (PoC) — done: http://localhost:8000/ui/ (see [Web UI](#web-ui-poc)).
+> Web UI (PoC) — done: http://localhost:8000/ (see [Web UI](#web-ui-poc)).
 
 ## Layout
 
 ```
 api/        REST API (FastAPI): routes, validation, errors, API-key security, detection cache
-web/        web UI (PoC): static page served by the API at /ui
+web/        web UI (PoC): static page served by the API at / (assets under /assets)
 core/       config, image_io, categories, detector, embedder, pipeline, catalog, ingest, indexer, search, lookbench
 scripts/    import_catalog, evaluate (retrieval quality), benchmark (API latency, scale), environment
 tests/      unit tests (fake models, in-memory Qdrant) and an integration test
@@ -125,7 +125,7 @@ uses the primary dataset, the DeepFashion2 catalog, with the fine-tuned model:
 $env:CS_CATALOG__DATA_DIR = "data/deepfashion2"; $env:CS_QDRANT__COLLECTION = "df2_products_ft"
 $env:CS_EMBEDDING__FINETUNED_WEIGHTS = "models/fashionsiglip_df2.pt"
 uv run uvicorn api.main:app --port 8000
-# open http://localhost:8000/  (redirects to /ui/)
+# open http://localhost:8000/
 ```
 
 (Base model: `CS_QDRANT__COLLECTION=df2_products` without the weights; LookBench catalog: `products` / `products_ft`

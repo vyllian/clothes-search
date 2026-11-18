@@ -287,12 +287,14 @@ def test_filter_options_of_empty_catalog(client):
 
 
 def test_web_ui_is_served(client):
-    r = client.get("/", follow_redirects=False)
-    assert r.status_code in (302, 307) and r.headers["location"] == "/ui/"
-    page = client.get("/ui/")
+    page = client.get("/")
     assert page.status_code == 200 and "Пошук одягу" in page.text
-    assert client.get("/ui/app.js").status_code == 200
+    assert page.headers["cache-control"] == "no-cache"
+    assert client.get("/assets/app.js").status_code == 200
+    assert client.get("/assets/style.css").status_code == 200
+    r = client.get("/ui/", follow_redirects=False)  # old address
+    assert r.status_code in (302, 307) and r.headers["location"] == "/"
 
 
 def test_web_ui_is_not_cached(client):
-    assert client.get("/ui/app.js").headers["cache-control"] == "no-cache"
+    assert client.get("/assets/app.js").headers["cache-control"] == "no-cache"

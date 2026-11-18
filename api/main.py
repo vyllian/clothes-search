@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from api.errors import install_error_handlers
@@ -72,11 +72,17 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     # Web UI (PoC): a static page that only calls the public endpoints above.
     if WEB_DIR.is_dir():
-        app.mount("/ui", NoCacheStaticFiles(directory=WEB_DIR, html=True), name="ui")
+        # The page lives at "/", its CSS/JS under "/assets"; "/ui" is kept as a redirect for old links.
+        app.mount("/assets", NoCacheStaticFiles(directory=WEB_DIR), name="assets")
 
         @app.get("/", include_in_schema=False)
         def root():
-            return RedirectResponse("/ui/")
+            return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+        @app.get("/ui", include_in_schema=False)
+        @app.get("/ui/", include_in_schema=False)
+        def old_ui():
+            return RedirectResponse("/")
 
     return app
 
