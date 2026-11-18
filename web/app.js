@@ -131,6 +131,7 @@ async function setFile(file) {
   $("photo").src = url;
   $("stage").hidden = false;
   $("drop").classList.add("has-image");
+  $("other-photo").hidden = false;
   $("boxes").innerHTML = "";
   setItems([], null);
   $("detect-info").textContent = "Шукаю речі на фото…";
@@ -337,6 +338,8 @@ function init() {
   other.className = "ghost small";
   other.textContent = "Інше фото";
   other.style.marginTop = "8px";
+  other.id = "other-photo";
+  other.hidden = true;
   other.onclick = () => input.click();
   $("detect-info").after(other);
   loadStatus();
