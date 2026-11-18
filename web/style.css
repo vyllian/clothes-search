@@ -68,7 +68,7 @@ button, input, select { font: inherit; color: inherit; }
   .status .pill:not(:first-child) { display: none; }
 }
 
-.intro h1 { font: 400 40px/1.05 var(--serif); letter-spacing: -.01em; margin: 0 0 10px; }
+.intro h1 { font: 400 40px/1.05 var(--serif); letter-spacing: -.01em; margin: 0 0 10px; text-wrap: balance; }
 .intro h1 em { font-style: italic; color: var(--muted); }
 .intro p { margin: 0 0 24px; color: var(--muted); }
 
@@ -157,7 +157,8 @@ input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-app
   box-shadow: 0 0 0 8px var(--bg);
 }
 .cta:hover:not(:disabled) { transform: translateY(-1px); }
-.cta:disabled { opacity: .3; cursor: not-allowed; }
+/* solid, not translucent: the button is sticky and must not show the content scrolling under it */
+.cta:disabled { background: var(--sunk); color: var(--muted); cursor: not-allowed; }
 
 /* results */
 .results-head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 20px; }
@@ -204,4 +205,38 @@ input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-app
   position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); max-width: min(560px, calc(100% - 32px)); z-index: 20;
   background: var(--ink); color: var(--on-ink); padding: 12px 18px; border-radius: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.25);
   border-left: 4px solid var(--accent);
+}
+
+/* --- two states -------------------------------------------------------------------------------
+   Start: one centred column, the upload is the focus; item choice and filters appear once a photo
+   is loaded. After the first search the column becomes the sidebar (View Transitions morph). */
+.side { view-transition-name: side; }
+.results { view-transition-name: results; }
+::view-transition-group(side), ::view-transition-group(results) { animation-duration: .55s; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
+::view-transition-new(results) { animation: results-in .5s .15s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes results-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+
+body:not(.has-photo) .after-photo { display: none !important; }
+
+body:not(.has-results) .layout { grid-template-columns: minmax(0, 620px); justify-content: center; padding-top: 7vh; }
+body:not(.has-results) .results { display: none; }
+body:not(.has-results) .side { position: static; max-height: none; overflow: visible; padding: 0; }
+body:not(.has-results) .intro { text-align: center; }
+body:not(.has-results) .intro h1 { font-size: clamp(44px, 7vw, 68px); margin-bottom: 14px; }
+body:not(.has-results) .intro p { font-size: 16px; margin-bottom: 32px; }
+body:not(.has-results) .block-photo { border-top: 0; padding-top: 0; }
+body:not(.has-results):not(.has-photo) .block-photo .block-head { display: none; }
+body:not(.has-results) .drop:not(.has-image) { border-width: 2px; }
+body:not(.has-results) .drop-hint { padding: 72px 24px; gap: 10px; }
+body:not(.has-results) .drop-hint svg { width: 40px; height: 40px; }
+body:not(.has-results) .drop-hint strong { font-size: 18px; }
+body:not(.has-results) .drop:not(.has-image):hover { background: var(--sunk); }
+body:not(.has-results) .stage img { max-height: 60vh; }
+body:not(.has-results) .after-photo { animation: rise .4s ease both; }
+@media (max-width: 920px) {
+  body:not(.has-results) .layout { padding-top: 24px; }
+  body:not(.has-results) .drop-hint { padding: 48px 20px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }

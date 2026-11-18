@@ -179,6 +179,7 @@ async function setFile(file) {
   $("photo").src = URL.createObjectURL(file);
   $("stage").hidden = false;
   $("drop").classList.add("has-image");
+  document.body.classList.add("has-photo");
   $("other-photo").hidden = false;
   $("boxes").innerHTML = "";
   state.imageSize = null;
@@ -298,7 +299,7 @@ async function search() {
   if (state.busy || !state.imageId) return;
   state.busy = true;
   $("search").disabled = true;
-  showSkeleton(parseInt($("k").value, 10));
+  enterResults(() => showSkeleton(parseInt($("k").value, 10)));
   const send = () => {
     const form = new FormData();
     form.append("image_id", state.imageId);
@@ -327,6 +328,23 @@ async function search() {
     state.busy = false;
     $("search").disabled = !state.imageId;
   }
+}
+
+// First search: the centred upload column becomes the sidebar, animated with the View Transitions API
+// where the browser supports it (Chrome/Edge), otherwise switched instantly.
+function enterResults(render) {
+  if (document.body.classList.contains("has-results")) return render();
+  const apply = () => {
+    document.body.classList.add("has-results");
+    render();
+    window.scrollTo({ top: 0 });
+  };
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const done = document.startViewTransition && !reduced ? document.startViewTransition(apply).finished : (apply(), Promise.resolve());
+  done.finally(() => {
+    drawBoxes();
+    if (window.innerWidth <= 920) document.querySelector(".results").scrollIntoView({ behavior: "smooth" });
+  });
 }
 
 function showSkeleton(n) {
@@ -395,7 +413,7 @@ function init() {
     if (f) setFile(f);
   });
   $("photo").addEventListener("load", drawBoxes);
-  window.addEventListener("resize", drawBoxes);
+  new ResizeObserver(() => drawBoxes()).observe($("photo")); // labels are sized in screen pixels
   $("item").onchange = (e) => select(e.target.value);
   $("other-photo").onclick = () => input.click();
   $("search").onclick = search;

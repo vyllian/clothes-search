@@ -131,6 +131,8 @@ uv run uvicorn api.main:app --port 8000
 (Base model: `CS_QDRANT__COLLECTION=df2_products` without the weights; LookBench catalog: `products` / `products_ft`
 without `CS_CATALOG__DATA_DIR`.)
 
+The page opens with the upload as its only focus; after the first search that column moves into a
+sidebar next to the results (View Transitions API where supported, instant switch otherwise).
 Flow: upload a photo (file picker, drag and drop or Ctrl+V) → `POST /detect` outlines the detected items
 on the photo and lists them (dropdown, boxes, thumbnails; plus "whole photo") → choose an item → optional
 filters → `POST /search` shows the products with image, similarity, category, color, brand, price and
