@@ -437,7 +437,6 @@ function card(h, rank) {
     <div class="meta">
       <div class="line1"><span class="title">${esc(catLabel(m.category))}</span>${price}</div>
       <div class="line2">${color}<span>${esc(m.brand || "")}</span></div>
-      <div class="pid" title="${esc(h.product_id)}">${esc(h.product_id)}</div>
     </div>
   </article>`;
 }
