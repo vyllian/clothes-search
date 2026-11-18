@@ -69,7 +69,8 @@ button, input, select { font: inherit; color: inherit; }
 }
 
 .intro h1 { font: 400 40px/1.05 var(--serif); letter-spacing: -.01em; margin: 0 0 10px; text-wrap: balance; }
-.intro h1 em { font-style: italic; color: var(--muted); }
+.intro h1 { color: var(--muted); }
+.intro h1 em { font-style: italic; color: var(--text); }
 .intro p { margin: 0 0 24px; color: var(--muted); }
 
 .block { padding: 20px 0; border-top: 1px solid var(--line); }
