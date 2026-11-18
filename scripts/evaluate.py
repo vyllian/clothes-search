@@ -167,6 +167,7 @@ def evaluate_system(spec: SystemSpec, queries: list[dict], settings: Settings, e
 
     sys_settings = settings.model_copy(deep=True)
     sys_settings.qdrant.collection = spec.collection
+    sys_settings.search.collapse_duplicates = None  # score the dataset's own product ids, duplicates included
     key = (spec.model_name, spec.pretrained, spec.finetuned_weights)
     if key not in embedders:
         ft = str(settings.resolve_path(spec.finetuned_weights)) if spec.finetuned_weights else None

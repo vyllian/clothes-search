@@ -53,6 +53,10 @@ search:
   max_k: 100
   # Points fetched per requested product (products may have several images); doubled if needed.
   oversampling: 5
+  # Hide products whose best image is a (near-)copy of a higher-ranked product's image
+  # (cosine similarity of the image vectors >= value). LookBench lists some products twice
+  # under different ids with identical photos. null disables; evaluation always disables it.
+  collapse_duplicates: 0.995
   # Fields allowed in `filters` and indexed in Qdrant payload.
   # type: keyword | float | integer | bool
   filter_fields:

@@ -4,80 +4,100 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Пошук одягу за фото</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header class="top">
-  <div class="brand">
-    <span class="logo" aria-hidden="true">◐</span>
-    <div>
-      <h1>Пошук одягу за фото</h1>
-      <p class="sub">Завантажте фото, оберіть річ на ньому і знайдіть схожі товари в каталозі</p>
-    </div>
-  </div>
-  <div id="status" class="status" title="Стан сервісу">…</div>
+  <a class="wordmark" href="/ui/">look<em>find</em></a>
+  <div id="status" class="status" title="Стан сервісу"></div>
 </header>
 
 <main class="layout">
-  <section class="panel query">
-    <h2><span class="step">1</span> Фото</h2>
-    <label id="drop" class="drop" tabindex="0">
-      <input id="file" type="file" accept="image/jpeg,image/png" hidden>
-      <div class="drop-hint">
-        <strong>Перетягніть фото сюди</strong>
-        <span>або натисніть, щоб вибрати файл · JPEG/PNG до 10 МБ · можна вставити Ctrl+V</span>
-      </div>
-      <div id="stage" class="stage" hidden>
-        <img id="photo" alt="Завантажене фото">
-        <svg id="boxes" class="boxes"></svg>
-      </div>
-    </label>
-    <div id="detect-info" class="muted small"></div>
+  <aside class="side">
+    <section class="intro">
+      <h1>Знайдіть річ <em>за фото</em></h1>
+      <p>Завантажте фото, позначте річ — і ми підберемо схожі товари з каталогу.</p>
+    </section>
 
-    <h2><span class="step">2</span> Річ для пошуку</h2>
-    <select id="item" disabled>
-      <option>Спершу завантажте фото</option>
-    </select>
-    <div id="items" class="items"></div>
+    <section class="block">
+      <div class="block-head"><span class="num">01</span><h2>Фото</h2>
+        <button id="other-photo" class="link" type="button" hidden>Інше фото</button>
+      </div>
+      <label id="drop" class="drop" tabindex="0">
+        <input id="file" type="file" accept="image/jpeg,image/png" hidden>
+        <div class="drop-hint">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 16l4.5-4.5a2 2 0 0 1 2.8 0L16 16m-2-2 1.5-1.5a2 2 0 0 1 2.8 0L20 14"/><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="15.5" cy="8.5" r="1.5"/></svg>
+          <strong>Перетягніть фото сюди</strong>
+          <span>або натисніть, щоб вибрати · JPEG, PNG до 10 МБ · Ctrl+V</span>
+        </div>
+        <div id="stage" class="stage" hidden>
+          <img id="photo" alt="Завантажене фото">
+          <svg id="boxes" class="boxes"></svg>
+        </div>
+      </label>
+      <p id="detect-info" class="hint"></p>
+    </section>
 
-    <h2><span class="step">3</span> Фільтри <span class="muted small">(необов'язково)</span></h2>
-    <div class="filters">
-      <label>Категорія
-        <select id="f-category"><option value="">Будь-яка</option></select>
+    <section class="block">
+      <div class="block-head"><span class="num">02</span><h2>Річ</h2></div>
+      <div class="select-wrap">
+        <select id="item" disabled><option>Спершу завантажте фото</option></select>
+      </div>
+      <div id="items" class="items"></div>
+      <label class="switch" id="same-cat-wrap" hidden>
+        <input id="same-cat" type="checkbox" checked>
+        <span class="track"><span class="thumb"></span></span>
+        <span id="same-cat-label">Лише ця категорія</span>
       </label>
-      <label>Бренд
-        <select id="f-brand"><option value="">Будь-який</option></select>
-      </label>
-      <div class="field">Колір
+    </section>
+
+    <section class="block">
+      <div class="block-head"><span class="num">03</span><h2>Фільтри</h2>
+        <button id="reset" class="link" type="button">Скинути</button>
+      </div>
+      <div class="field">
+        <span class="label">Колір</span>
         <div id="f-color" class="colors"></div>
       </div>
-      <div class="field">Ціна
+      <div class="row2">
+        <label class="field"><span class="label">Бренд</span>
+          <span class="select-wrap"><select id="f-brand"><option value="">Будь-який</option></select></span>
+        </label>
+        <label class="field"><span class="label">Результатів</span>
+          <span class="select-wrap"><select id="k"><option>6</option><option selected>12</option><option>24</option><option>48</option></select></span>
+        </label>
+      </div>
+      <div class="field">
+        <span class="label">Ціна, у.о.</span>
         <div class="price">
           <input id="f-price-min" type="number" min="0" step="1" placeholder="від">
-          <span>–</span>
+          <span class="dash"></span>
           <input id="f-price-max" type="number" min="0" step="1" placeholder="до">
         </div>
       </div>
-      <label>Кількість результатів
-        <select id="k">
-          <option>5</option><option selected>10</option><option>20</option><option>50</option>
-        </select>
-      </label>
-    </div>
-    <p class="muted small note">Бренд і ціна в демонстраційному каталозі згенеровані (у датасетах їх немає), колір оцінено за пікселями речі.</p>
+      <p class="fine">Бренд і ціна в демо-каталозі згенеровані — у датасеті їх немає; колір визначено за пікселями речі.</p>
+    </section>
 
-    <div class="actions">
-      <button id="search" class="primary" disabled>Знайти схожі</button>
-      <button id="reset" class="ghost" type="button">Скинути фільтри</button>
-    </div>
-  </section>
+    <button id="search" class="cta" disabled>
+      Знайти схожі
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>
+    </button>
+  </aside>
 
-  <section class="panel results">
+  <section class="results">
     <div class="results-head">
-      <h2>Результати</h2>
-      <div id="timing" class="muted small"></div>
+      <h2 id="results-title">Результати</h2>
+      <div id="timing" class="timing"></div>
     </div>
-    <div id="message" class="message">Тут з'являться товари, схожі на обрану річ.</div>
+    <div id="message" class="empty">
+      <div class="empty-art" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+      <p>Тут з'являться товари, схожі на обрану річ.</p>
+    </div>
     <div id="grid" class="grid"></div>
   </section>
 </main>

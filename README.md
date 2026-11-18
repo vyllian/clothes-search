@@ -118,21 +118,34 @@ Images are hard-linked from the raw split, so no extra disk space is used on the
 
 ## Web UI (PoC)
 
-A single static page (`web/`, plain HTML/CSS/JS, no build step) served by the same API process:
+A single static page (`web/`, plain HTML/CSS/JS, no build step) served by the same API process. The demo
+uses the primary dataset, the DeepFashion2 catalog, with the fine-tuned model:
 
 ```powershell
+$env:CS_CATALOG__DATA_DIR = "data/deepfashion2"; $env:CS_QDRANT__COLLECTION = "df2_products_ft"
+$env:CS_EMBEDDING__FINETUNED_WEIGHTS = "models/fashionsiglip_df2.pt"
 uv run uvicorn api.main:app --port 8000
 # open http://localhost:8000/  (redirects to /ui/)
 ```
 
-Flow: upload a photo (file picker, drag and drop or Ctrl+V) → `POST /detect` draws the detected items
-on the photo and lists them in a dropdown (plus "whole photo") → choose an item (dropdown, box or
-thumbnail) and optional filters (category, brand, colors, price range, number of results) →
-`POST /search` shows the products with their image, category, color, brand, price, similarity and
-the time per stage. Filter values come from `GET /filters`, so the page works with any collection
-(e.g. `CS_QDRANT__COLLECTION=df2_products` together with `CS_CATALOG__DATA_DIR=data/deepfashion2`,
-or the fine-tuned model via `CS_EMBEDDING__FINETUNED_WEIGHTS`). An expired `image_id` is detected again
-transparently. The page uses only public endpoints; the admin API is not exposed in the UI.
+(Base model: `CS_QDRANT__COLLECTION=df2_products` without the weights; LookBench catalog: `products` / `products_ft`
+without `CS_CATALOG__DATA_DIR`.)
+
+Flow: upload a photo (file picker, drag and drop or Ctrl+V) → `POST /detect` outlines the detected items
+on the photo and lists them (dropdown, boxes, thumbnails; plus "whole photo") → choose an item → optional
+filters → `POST /search` shows the products with image, similarity, category, color, brand, price and
+the time per stage.
+
+- The category is taken from the chosen item: a switch "only <category>" restricts the search to it (on
+  by default). If the catalog has no such label (the detector says *shirt*, the DeepFashion2 catalog says
+  *t-shirt*), the catalog categories of the same body zone (upper / lower / full body) are used.
+- Other filters: colors, brand, price range, number of results; their values come from `GET /filters`,
+  so the page works with any collection.
+- Products listed twice in a dataset with the same photo (LookBench: 801 images shared by 580 products)
+  are shown once (`search.collapse_duplicates`, cosine ≥ 0.995 between the best images); the evaluation
+  scripts disable this to score the dataset's own product ids.
+- An expired `image_id` is detected again transparently; the page is served with `Cache-Control: no-cache`.
+- Only public endpoints are used; the admin API is not exposed in the UI.
 
 ## Evaluation and benchmarks
 

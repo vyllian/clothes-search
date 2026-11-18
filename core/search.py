@@ -99,6 +99,21 @@ class SearchHit:
         return {"product_id": self.product_id, "score": round(self.score, 6), "metadata": self.metadata}
 
 
+def collapse_duplicates(ranked: list[tuple[SearchHit, object]], threshold: float) -> list[tuple[SearchHit, object]]:
+    """Drops products whose best image vector is a near-copy (cosine >= threshold) of the best image
+    of a product ranked above it, e.g. the same photo listed under two product ids."""
+    kept: list[tuple[SearchHit, object]] = []
+    kept_vecs: list[np.ndarray] = []
+    for hit, vec in ranked:
+        if vec is not None:
+            v = np.asarray(vec, dtype=np.float32)
+            if kept_vecs and float(np.max(np.stack(kept_vecs) @ v)) >= threshold:
+                continue
+            kept_vecs.append(v)
+        kept.append((hit, vec))
+    return kept
+
+
 class Searcher:
     def __init__(self, client: QdrantClient, settings: Settings):
         self.client = client
@@ -173,9 +188,12 @@ class Searcher:
                     expanded += max(sim, 0.0) ** cfg.query_expansion_alpha * np.asarray(vec, dtype=np.float32)
                 query = expanded / max(float(np.linalg.norm(expanded)), 1e-12)
 
+        collapse = self.settings.search.collapse_duplicates
         while True:
-            points = self._fetch(query.tolist(), limit, flt)
+            points = self._fetch(query.tolist(), limit, flt, with_vectors=collapse is not None)
             ranked = self._rank(points, query_category)
+            if collapse is not None:
+                ranked = collapse_duplicates(ranked, collapse)
             # Enough distinct products, or the (filtered) collection is exhausted.
             if len(ranked) >= k or len(points) < limit:
                 return [hit for hit, _ in ranked[:k]]

@@ -26,6 +26,15 @@ logger = logging.getLogger("api")
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
+class NoCacheStaticFiles(StaticFiles):
+    """Static files that browsers revalidate on every load, so an updated UI is never shown stale."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 def create_app(settings: Settings | None = None, services: Services | None = None) -> FastAPI:
     """App factory. Tests pass prebuilt `services` (fake models, in-memory Qdrant)."""
     settings = settings or (services.settings if services else get_settings())
@@ -63,7 +72,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     # Web UI (PoC): a static page that only calls the public endpoints above.
     if WEB_DIR.is_dir():
-        app.mount("/ui", StaticFiles(directory=WEB_DIR, html=True), name="ui")
+        app.mount("/ui", NoCacheStaticFiles(directory=WEB_DIR, html=True), name="ui")
 
         @app.get("/", include_in_schema=False)
         def root():

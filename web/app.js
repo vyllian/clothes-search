@@ -8,13 +8,28 @@ const CATEGORY_UK = {
   pants: "Штани", shorts: "Шорти", skirt: "Спідниця", tights: "Колготки", dress: "Сукня", jumpsuit: "Комбінезон",
   shoes: "Взуття", sock: "Шкарпетки", hat: "Головний убір", scarf: "Шарф",
 };
+const CATEGORY_PLURAL_UK = {
+  "t-shirt": "футболки й топи", shirt: "сорочки", blouse: "блузи", sweatshirt: "світшоти", sweater: "светри",
+  cardigan: "кардигани", vest: "жилети", jacket: "куртки й жакети", coat: "пальта", cape: "накидки",
+  pants: "штани", shorts: "шорти", skirt: "спідниці", tights: "колготки", dress: "сукні", jumpsuit: "комбінезони",
+  shoes: "взуття", sock: "шкарпетки", hat: "головні убори", scarf: "шарфи",
+};
+// Labels for the detector's own classes (DeepFashion2), more precise than the canonical category.
+const DETECTOR_UK = {
+  short_sleeved_shirt: "Топ з коротким рукавом", long_sleeved_shirt: "Топ з довгим рукавом",
+  short_sleeved_outwear: "Верхній одяг", long_sleeved_outwear: "Верхній одяг", vest: "Жилет / безрукавка",
+  sling: "Топ на бретелях", shorts: "Шорти", trousers: "Штани", skirt: "Спідниця",
+  short_sleeved_dress: "Сукня", long_sleeved_dress: "Сукня з довгим рукавом", vest_dress: "Сукня-сарафан",
+  sling_dress: "Сукня на бретелях",
+};
+const itemLabel = (it) => DETECTOR_UK[it.detector_class] || catLabel(it.category);
 const COLOR_UK = {
   black: "чорний", white: "білий", gray: "сірий", beige: "бежевий", brown: "коричневий", red: "червоний",
   orange: "помаранчевий", yellow: "жовтий", green: "зелений", blue: "синій", purple: "фіолетовий", pink: "рожевий",
 };
 const COLOR_CSS = {
-  black: "#1b1b1b", white: "#ffffff", gray: "#9a9a9a", beige: "#e3d3b5", brown: "#7a5134", red: "#c8312b",
-  orange: "#ec8a2c", yellow: "#f2d33c", green: "#3f8f4f", blue: "#2f5fb3", purple: "#7b4fa8", pink: "#ec8fb5",
+  black: "#1b1b1b", white: "#ffffff", gray: "#a3a3a3", beige: "#e6d6ba", brown: "#7a5134", red: "#d23a2f",
+  orange: "#f08a35", yellow: "#f2d33c", green: "#4a9a5c", blue: "#3566c4", purple: "#8457b3", pink: "#ef97bb",
 };
 const ERRORS_UK = {
   invalid_image: "Не вдалося прочитати зображення (потрібен JPEG або PNG до 10 МБ).",
@@ -22,12 +37,23 @@ const ERRORS_UK = {
   invalid_request: "Некоректний запит.",
   service_unavailable: "Пошуковий індекс (Qdrant) зараз недоступний.",
 };
+// Body-zone groups (core/categories.py CATEGORY_GROUPS): the detector vocabulary is coarser than catalog
+// labels (e.g. DeepFashion2 "short_sleeved_shirt" -> shirt, while the DF2 catalog says t-shirt).
+const CATEGORY_GROUPS = {
+  upper: ["t-shirt", "shirt", "blouse", "sweatshirt", "sweater", "cardigan", "vest", "jacket", "coat", "cape"],
+  lower: ["pants", "shorts", "skirt", "tights"],
+  full: ["dress", "jumpsuit"],
+};
+const GROUP_UK = { upper: "речі для верху", lower: "речі для низу", full: "сукні й комбінезони" };
+const STAGE_UK = { decode: "декодування", detection: "детекція", extraction: "вирізання", embedding: "вектор", search: "пошук" };
 
 const $ = (id) => document.getElementById(id);
-const state = { file: null, imageId: null, imageSize: null, items: [], selected: null, busy: false };
+const state = { file: null, imageId: null, imageSize: null, items: [], selected: null, busy: false, catalogCategories: new Set() };
 
 const catLabel = (c) => CATEGORY_UK[c] || (c ? c[0].toUpperCase() + c.slice(1) : "—");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const area = ([x1, y1, x2, y2]) => (x2 - x1) * (y2 - y1);
+const selectedItem = () => state.items.find((it) => String(it.item_id) === state.selected) || null;
 
 class ApiError extends Error {
   constructor(status, body) {
@@ -57,29 +83,26 @@ function toast(text) {
 
 async function loadStatus() {
   const el = $("status");
+  const pills = [];
   try {
-    const res = await fetch("/health");
-    const h = await res.json();
+    const h = await (await fetch("/health")).json();
     const q = h.components.qdrant;
     const ok = h.status === "ok";
-    el.innerHTML = `<span class="dot ${ok ? "ok" : "bad"}"></span>${ok ? "Працює" : "Обмежено"} · колекція <b>${esc(q.collection)}</b>` +
-      (q.points != null ? ` · ${q.points.toLocaleString("uk-UA")} зображень` : "");
+    pills.push(`<span class="pill"><span class="dot ${ok ? "ok" : "bad"}"></span>${ok ? "Онлайн" : "Обмежено"}</span>`);
+    pills.push(`<span class="pill">каталог <b>${esc(q.collection)}</b>${q.points != null ? ` · ${q.points.toLocaleString("uk-UA")} фото` : ""}</span>`);
   } catch {
-    el.innerHTML = `<span class="dot bad"></span>Сервіс недоступний`;
+    pills.push(`<span class="pill"><span class="dot bad"></span>Сервіс недоступний</span>`);
   }
   try {
     const f = await api("/filters");
-    const model = f.embedding_model.replace("hf-hub:", "") + (f.finetuned_weights ? " (донавчена)" : "");
-    el.innerHTML += `<br>модель ${esc(model)}`;
+    pills.push(`<span class="pill">модель <b>${f.finetuned_weights ? "донавчена" : "базова"}</b></span>`);
     fillFilters(f);
   } catch { /* filters stay empty */ }
+  el.innerHTML = pills.join("");
 }
 
 function fillFilters(f) {
-  const cat = $("f-category");
-  for (const c of [...(f.values.category || [])].sort((a, b) => catLabel(a).localeCompare(catLabel(b), "uk"))) {
-    cat.add(new Option(catLabel(c), c));
-  }
+  state.catalogCategories = new Set(f.values.category || []);
   const brand = $("f-brand");
   for (const b of [...(f.values.brand || [])].sort()) brand.add(new Option(b, b));
   const colors = $("f-color");
@@ -104,11 +127,31 @@ function fillFilters(f) {
     $("f-price-min").placeholder = `від ${Math.floor(price[0])}`;
     $("f-price-max").placeholder = `до ${Math.ceil(price[1])}`;
   }
+  updateCategorySwitch();
+}
+
+// The category comes from the chosen item; the switch only decides whether to restrict to it.
+// Exact catalog category when the catalog has it, otherwise the catalog categories of the same body zone.
+function itemScope(it) {
+  if (!it) return null;
+  if (state.catalogCategories.has(it.category)) {
+    return { values: [it.category], label: CATEGORY_PLURAL_UK[it.category] || catLabel(it.category).toLowerCase() };
+  }
+  const group = Object.keys(CATEGORY_GROUPS).find((g) => CATEGORY_GROUPS[g].includes(it.category));
+  const values = group ? CATEGORY_GROUPS[group].filter((c) => state.catalogCategories.has(c)) : [];
+  return values.length ? { values, label: GROUP_UK[group] } : null;
+}
+
+function categoryFilter() {
+  const scope = itemScope(selectedItem());
+  if (!scope || !$("same-cat").checked) return null;
+  return scope.values.length === 1 ? scope.values[0] : scope.values;
 }
 
 function currentFilters() {
   const f = {};
-  if ($("f-category").value) f.category = $("f-category").value;
+  const cat = categoryFilter();
+  if (cat) f.category = cat;
   if ($("f-brand").value) f.brand = $("f-brand").value;
   const colors = [...document.querySelectorAll(".swatch.active")].map((b) => b.dataset.color);
   if (colors.length) f.color = colors;
@@ -121,21 +164,27 @@ function currentFilters() {
   return f;
 }
 
+function updateCategorySwitch() {
+  const scope = itemScope(selectedItem());
+  $("same-cat-wrap").hidden = !scope;
+  if (scope) $("same-cat-label").textContent = `Шукати лише ${scope.label}`;
+}
+
 // --- step 1: photo upload and detection --------------------------------------------------------
 
 async function setFile(file) {
   if (!file) return;
   if (!/^image\/(jpeg|png)$/.test(file.type)) return toast("Підтримуються лише JPEG і PNG.");
   state.file = file;
-  const url = URL.createObjectURL(file);
-  $("photo").src = url;
+  $("photo").src = URL.createObjectURL(file);
   $("stage").hidden = false;
   $("drop").classList.add("has-image");
   $("other-photo").hidden = false;
   $("boxes").innerHTML = "";
+  state.imageSize = null;
   setItems([], null);
   $("detect-info").textContent = "Шукаю речі на фото…";
-  await detect();
+  await detect().catch(() => {});
 }
 
 async function detect() {
@@ -147,14 +196,14 @@ async function detect() {
     state.imageSize = d.image_size;
     setItems(d.items, d.default_item_id);
     $("detect-info").textContent = d.items.length
-      ? `Знайдено речей: ${d.items.length} · ${Math.round(d.processing_time_ms)} мс. Оберіть річ у списку, на фото або нижче.`
-      : `Одяг не знайдено (${Math.round(d.processing_time_ms)} мс) — пошук буде за всім фото.`;
+      ? `Знайдено речей: ${d.items.length} · ${Math.round(d.processing_time_ms)} мс. Оберіть потрібну на фото або в списку.`
+      : `Одяг не знайдено (${Math.round(d.processing_time_ms)} мс) — шукатимемо за всім фото.`;
     return d;
   } catch (e) {
     state.imageId = null;
     $("detect-info").textContent = "";
-    toast(e.message);
     $("search").disabled = true;
+    toast(e.message);
     throw e;
   }
 }
@@ -163,9 +212,8 @@ function setItems(items, defaultId) {
   state.items = items;
   const sel = $("item");
   sel.innerHTML = "";
-  items.forEach((it) => sel.add(new Option(`${catLabel(it.category)} · ${Math.round(it.confidence * 100)}%`, String(it.item_id))));
-  if (state.file) sel.add(new Option("Усе фото (без вирізання речі)", "full"));
-  else sel.add(new Option("Спершу завантажте фото", ""));
+  items.forEach((it) => sel.add(new Option(`${itemLabel(it)} · ${Math.round(it.confidence * 100)}%`, String(it.item_id))));
+  sel.add(state.file ? new Option("Усе фото (без вирізання речі)", "full") : new Option("Спершу завантажте фото", ""));
   sel.disabled = !state.file;
 
   const box = $("items");
@@ -175,7 +223,7 @@ function setItems(items, defaultId) {
     b.type = "button";
     b.className = "chip";
     b.dataset.id = it.item_id;
-    b.innerHTML = `<img src="${it.thumbnail}" alt=""><span>${esc(catLabel(it.category))}<br><span class="conf">${Math.round(it.confidence * 100)}%</span></span>`;
+    b.innerHTML = `<img src="${it.thumbnail}" alt=""><span class="t">${esc(itemLabel(it))}<small>${Math.round(it.confidence * 100)}% впевненості</small></span>`;
     b.onclick = () => select(String(it.item_id));
     box.append(b);
   }
@@ -191,36 +239,57 @@ function drawBoxes() {
   const [w, h] = state.imageSize;
   svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
   svg.setAttribute("preserveAspectRatio", "none");
-  const fontScale = w / Math.max(1, $("photo").clientWidth || w);
-  // Larger boxes first so that smaller ones stay clickable on top.
+  const s = w / Math.max(1, $("photo").clientWidth || w); // image pixels per screen pixel
+  const NS = "http://www.w3.org/2000/svg";
+  const make = (tag, attrs) => {
+    const el = document.createElementNS(NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    return el;
+  };
+  // Larger boxes first so that smaller ones stay clickable on top; labels last.
   const sorted = [...state.items].sort((a, b) => area(b.box) - area(a.box));
   for (const it of sorted) {
     const [x1, y1, x2, y2] = it.box;
-    const r = document.createElementNS("http://www.w3.org/2000/svg", "rect");
-    Object.entries({ x: x1, y: y1, width: x2 - x1, height: y2 - y1, rx: 6 * fontScale }).forEach(([k, v]) => r.setAttribute(k, v));
+    const r = make("rect", { x: x1, y: y1, width: x2 - x1, height: y2 - y1, rx: 10 * s });
     r.dataset.id = it.item_id;
     r.addEventListener("click", (ev) => { ev.preventDefault(); select(String(it.item_id)); });
-    const t = document.createElementNS("http://www.w3.org/2000/svg", "text");
-    t.setAttribute("x", x1 + 6 * fontScale);
-    t.setAttribute("y", y1 + 18 * fontScale);
-    t.style.fontSize = `${13 * fontScale}px`;
-    t.style.strokeWidth = `${3 * fontScale}px`;
-    t.textContent = catLabel(it.category);
-    svg.append(r, t);
+    svg.append(r);
   }
+  // Labels: smaller boxes first (their corner is often covered by a larger box, e.g. a top under a
+  // dress); a label that would collide with an earlier one moves to the bottom of its box.
+  const tags = [], placed = [];
+  for (const it of [...sorted].reverse()) {
+    const [x1, y1, , y2] = it.box;
+    const label = itemLabel(it);
+    const g = make("g", { class: "tag" });
+    g.dataset.id = it.item_id;
+    const tw = (label.length * 6.6 + 16) * s, th = 22 * s;
+    const tx = Math.min(x1 + 6 * s, w - tw - 2 * s);
+    const hits = (y) => placed.some((p) => tx < p.x + p.w && p.x < tx + tw && y < p.y + p.h && p.y < y + th);
+    let ty = Math.max(y1 + 6 * s, 2 * s);
+    if (hits(ty)) ty = Math.max(y2 - th - 6 * s, 2 * s);
+    placed.push({ x: tx, y: ty, w: tw, h: th });
+    g.append(make("rect", { x: tx, y: ty, width: tw, height: th, rx: th / 2 }));
+    const t = make("text", { x: tx + 8 * s, y: ty + 15 * s });
+    t.style.fontSize = `${12 * s}px`;
+    t.textContent = label;
+    g.append(t);
+    tags.push(g);
+  }
+  tags.forEach((g) => svg.append(g));
   markActive();
 }
-
-const area = ([x1, y1, x2, y2]) => (x2 - x1) * (y2 - y1);
 
 function select(id) {
   state.selected = id;
   if (id != null) $("item").value = id;
   markActive();
+  updateCategorySwitch();
 }
 
 function markActive() {
-  document.querySelectorAll("#boxes rect, #items .chip").forEach((el) => el.classList.toggle("active", el.dataset.id === state.selected));
+  document.querySelectorAll("#boxes rect[data-id], #boxes .tag, #items .chip")
+    .forEach((el) => el.classList.toggle("active", el.dataset.id === state.selected));
 }
 
 // --- step 2: search ----------------------------------------------------------------------------
@@ -262,44 +331,48 @@ async function search() {
 
 function showSkeleton(n) {
   message("");
-  $("timing").textContent = "";
-  $("grid").innerHTML = Array.from({ length: Math.min(n, 12) }, () => `<div class="card skeleton"><div class="pic"></div><div class="body"></div></div>`).join("");
+  $("timing").innerHTML = "";
+  $("grid").innerHTML = Array.from({ length: Math.min(n, 12) },
+    () => `<div class="card skeleton"><div class="pic"></div><div class="meta"><span></span><span></span></div></div>`).join("");
 }
 
 function message(text, error = false) {
   const m = $("message");
-  m.textContent = text;
   m.hidden = !text;
   m.classList.toggle("error", error);
+  m.querySelector("p").textContent = text;
 }
 
 function showResults(r) {
-  const stages = Object.entries(r.timings_ms || {}).map(([k, v]) => `${STAGE_UK[k] || k} ${Math.round(v)}`).join(" · ");
-  $("timing").textContent = `${Math.round(r.processing_time_ms)} мс${stages ? ` (${stages})` : ""}`;
+  const it = selectedItem();
+  $("results-title").innerHTML = `${r.results.length} схожих <em>— ${esc(it ? itemLabel(it).toLowerCase() : "усе фото")}</em>`;
+  const stages = Object.entries(r.timings_ms || {}).filter(([, v]) => v >= 1)
+    .map(([k, v]) => `<span class="pill">${STAGE_UK[k] || k} ${Math.round(v)} мс</span>`).join("");
+  $("timing").innerHTML = `<span class="pill">усього <b>${Math.round(r.processing_time_ms)} мс</b></span>${stages}`;
   if (!r.results.length) {
     $("grid").innerHTML = "";
     return message("Нічого не знайдено. Спробуйте послабити фільтри.");
   }
   message("");
-  const top = r.results[0].score;
-  $("grid").innerHTML = r.results.map((h, i) => card(h, i + 1, top)).join("");
+  $("grid").innerHTML = r.results.map((h, i) => card(h, i + 1)).join("");
 }
 
-const STAGE_UK = { decode: "декодування", detection: "детекція", extraction: "вирізання", embedding: "вектор", search: "пошук" };
-
-function card(h, rank, top) {
+function card(h, rank) {
   const m = h.metadata || {};
   const img = m.image_url ? `/images/${m.image_url.split("/").map(encodeURIComponent).join("/")}` : "";
-  const color = m.color ? `<span><span class="dotc" style="background:${COLOR_CSS[m.color] || "#ccc"}"></span>${esc(COLOR_UK[m.color] || m.color)}</span>` : "<span></span>";
-  const price = m.price != null ? `<span class="price-tag">${Number(m.price).toFixed(2)} у.о.</span>` : "";
-  const pct = Math.max(0, Math.min(100, (h.score / Math.max(top, 1e-6)) * 100));
-  return `<article class="card">
-    <div class="pic">${img ? `<img src="${img}" alt="${esc(catLabel(m.category))}" loading="lazy">` : ""}<span class="rank">#${rank}</span></div>
-    <div class="body">
-      <div class="title">${esc(catLabel(m.category))}</div>
-      <div class="row">${color}${price}</div>
-      <div class="row"><span>${esc(m.brand || "")}</span><span title="Косинусна подібність">${h.score.toFixed(3)}</span></div>
-      <div class="score"><i style="width:${pct}%"></i></div>
+  const color = m.color
+    ? `<span><span class="cdot" style="background:${COLOR_CSS[m.color] || "#ccc"}"></span>${esc(COLOR_UK[m.color] || m.color)}</span>` : "<span></span>";
+  const price = m.price != null ? `<span class="price-tag">${Number(m.price).toFixed(0)} у.о.</span>` : "";
+  const match = (Math.max(0, h.score) * 100).toFixed(1);
+  return `<article class="card" style="animation-delay:${Math.min(rank, 12) * 30}ms">
+    <div class="pic">
+      ${img ? `<img src="${img}" alt="${esc(catLabel(m.category))}" loading="lazy">` : ""}
+      <span class="match" title="Косинусна подібність ${h.score.toFixed(3)}">${match}% схожість</span>
+      <span class="rank">${rank}</span>
+    </div>
+    <div class="meta">
+      <div class="line1"><span class="title">${esc(catLabel(m.category))}</span>${price}</div>
+      <div class="line2">${color}<span>${esc(m.brand || "")}</span></div>
       <div class="pid" title="${esc(h.product_id)}">${esc(h.product_id)}</div>
     </div>
   </article>`;
@@ -324,24 +397,15 @@ function init() {
   $("photo").addEventListener("load", drawBoxes);
   window.addEventListener("resize", drawBoxes);
   $("item").onchange = (e) => select(e.target.value);
+  $("other-photo").onclick = () => input.click();
   $("search").onclick = search;
   $("reset").onclick = () => {
-    $("f-category").value = "";
     $("f-brand").value = "";
     $("f-price-min").value = "";
     $("f-price-max").value = "";
+    $("same-cat").checked = true;
     document.querySelectorAll(".swatch.active").forEach((b) => { b.classList.remove("active"); b.setAttribute("aria-pressed", "false"); });
   };
-  // Changing the photo: a "Інше фото" link under the image.
-  const other = document.createElement("button");
-  other.type = "button";
-  other.className = "ghost small";
-  other.textContent = "Інше фото";
-  other.style.marginTop = "8px";
-  other.id = "other-photo";
-  other.hidden = true;
-  other.onclick = () => input.click();
-  $("detect-info").after(other);
   loadStatus();
 }
 

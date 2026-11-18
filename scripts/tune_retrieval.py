@@ -114,6 +114,7 @@ def main(argv: list[str] | None = None) -> None:
     logger.info("Queries: %d dev / %d test", len(dev), len(test))
 
     pipeline = VisionPipeline.from_settings(settings)
+    settings.search.collapse_duplicates = None  # same scoring as scripts/evaluate.py
     searcher = Searcher(create_client(settings), settings)
     cache = load_or_build_cache(pipeline, queries, settings, args.refresh)
 

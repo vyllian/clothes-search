@@ -60,6 +60,10 @@ class SearchSettings(BaseModel):
     max_k: int = Field(100, ge=1)
     # Points fetched per requested product (a product may have several images); doubled if needed.
     oversampling: int = Field(5, ge=1)
+    # Hide a product whose best image is a (near-)copy of a higher-ranked product's image: cosine
+    # similarity of the two image vectors >= this value (catalog duplicates under different ids).
+    # None disables (the evaluation always disables it to keep the dataset's own product ids).
+    collapse_duplicates: float | None = Field(0.995, gt=0, le=1)
     filter_fields: dict[str, FieldType] = Field(
         default_factory=lambda: {"category": "keyword", "color": "keyword", "brand": "keyword", "price": "float"}
     )

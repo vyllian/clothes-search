@@ -292,3 +292,7 @@ def test_web_ui_is_served(client):
     page = client.get("/ui/")
     assert page.status_code == 200 and "Пошук одягу" in page.text
     assert client.get("/ui/app.js").status_code == 200
+
+
+def test_web_ui_is_not_cached(client):
+    assert client.get("/ui/app.js").headers["cache-control"] == "no-cache"

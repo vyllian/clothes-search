@@ -92,7 +92,8 @@ def test_search_is_deterministic(searcher):
 
 
 def _boost_searcher(**retrieval):
-    settings = Settings(qdrant={"collection": "test_boost"}, retrieval=retrieval)
+    # toy vectors are nearly parallel on purpose, so duplicate collapsing is off here
+    settings = Settings(qdrant={"collection": "test_boost"}, retrieval=retrieval, search={"collapse_duplicates": None})
     client = QdrantClient(":memory:")
     idx = Indexer(client, settings)
     idx.ensure_collection(dim=3)
@@ -137,3 +138,22 @@ def test_query_expansion_moves_query_towards_top_results():
     assert [h.product_id for h in Searcher(client, plain).search(q, k=3)] == ["a", "c", "b"]
     # expanded query = q + a moves towards "a", so "b" overtakes "c"
     assert [h.product_id for h in Searcher(client, settings).search(q, k=3)] == ["a", "b", "c"]
+
+
+def test_duplicate_products_are_collapsed():
+    settings = Settings(qdrant={"collection": "test_dupes"})
+    client = QdrantClient(":memory:")
+    idx = Indexer(client, settings)
+    idx.ensure_collection(dim=3)
+    idx.upsert([
+        IndexItem("pants-a", 0, unit([1, 0, 0]), {"category": "pants"}),
+        IndexItem("pants-a-copy", 0, unit([1, 0, 0]), {"category": "pants"}),  # same photo, other id
+        IndexItem("pants-b", 0, unit([0.8, 0.2, 0]), {"category": "pants"}),
+        IndexItem("pants-c", 0, unit([0.6, 0.4, 0]), {"category": "pants"}),
+    ])
+    hits = Searcher(client, settings).search(unit([1, 0, 0]), k=3)
+    assert [h.product_id for h in hits] == ["pants-a", "pants-b", "pants-c"]  # still k results
+
+    settings.search.collapse_duplicates = None
+    hits = Searcher(client, settings).search(unit([1, 0, 0]), k=3)
+    assert {h.product_id for h in hits[:2]} == {"pants-a", "pants-a-copy"}
