@@ -151,6 +151,39 @@ the time per stage.
 - An expired `image_id` is detected again transparently; the page is served with `Cache-Control: no-cache`.
 - Only public endpoints are used; the admin API is not exposed in the UI.
 
+## Real shop catalog (H&M + Myntra)
+
+Besides the research datasets, the demo can search a catalog of **real products**: H&M (Kaggle
+competition "H&M Personalized Fashion Recommendations", non-commercial / academic use) and Myntra
+("Fashion Product Images Dataset", `paramaggarwal/fashion-product-images-dataset`), merged into one
+collection by `core/shops.py`. Only garments in scope are kept (H&M upper / lower / full body; Myntra
+apparel), one product per H&M article (model + colour) or Myntra style.
+
+Metadata comes from the shops: title, description, brand (H&M; Myntra brand name, or the first word of
+the product name when the style JSON is missing - marked `brand_source: title`), colour (the shop's colour
+name mapped to the basic filter colours, original kept in `color_name`), gender, department / season /
+usage, link to the product page (may be outdated). Prices: Myntra only, in INR (`currency`); the H&M
+competition prices are scaled, so H&M products have none. Nothing is generated (`index --no-synthetic`).
+There are no consumer photos with known matches for these shops, so this catalog is for the demo only;
+retrieval quality is measured on DeepFashion2 and LookBench.
+
+Embedding ~90k images on the laptop CPU would take 12-15 h, so it runs on a Kaggle GPU
+([training/kaggle_shops.ipynb](training/kaggle_shops.ipynb), ~1-1.5 h): `prepare-shops` builds the catalog
+(images resized to 512 px), `index --export-dir` runs the same pipeline (detector -> cut-out -> fine-tuned
+FashionSigLIP) and writes vectors + payloads to files instead of Qdrant. On the laptop:
+
+```powershell
+# unpack shops_catalog.zip (Kaggle output) into data/shops
+Expand-Archive shops_catalog.zip -DestinationPath data/shops
+$env:CS_CATALOG__DATA_DIR = "data/shops"; $env:CS_QDRANT__COLLECTION = "shops_ft"
+uv run python -m scripts.import_catalog load --dir data/shops/vectors --recreate   # a few minutes
+$env:CS_EMBEDDING__FINETUNED_WEIGHTS = "models/fashionsiglip_df2.pt"
+uv run uvicorn api.main:app --port 8000
+```
+
+In the web UI the shop catalog adds the filters "for whom" (gender) and "shop", shows real titles and
+prices and links to the product pages.
+
 ## Evaluation and benchmarks
 
 ```powershell

@@ -45,6 +45,18 @@ const CATEGORY_GROUPS = {
   full: ["dress", "jumpsuit"],
 };
 const GROUP_UK = { upper: "речі для верху", lower: "речі для низу", full: "сукні й комбінезони" };
+const GENDER_UK = { women: "Жінкам", men: "Чоловікам", kids: "Дітям", unisex: "Унісекс" };
+const SHOP_UK = { hm: "H&M", myntra: "Myntra" };
+const CURRENCY = { INR: "₹", USD: "$", EUR: "€", UAH: "₴" };
+const isShopCatalog = (sources) => sources.some((s) => s in SHOP_UK);
+// Real shop price with its currency; demo catalogs have generated prices in arbitrary units.
+function money(m, digits = 0) {
+  if (m.price == null) return "";
+  const v = Number(m.price);
+  const sym = CURRENCY[m.currency];
+  return sym ? `${sym}${v.toLocaleString("uk-UA", { maximumFractionDigits: digits })}` : `${v.toFixed(digits)} у.о.`;
+}
+const productTitle = (m) => m.title || catLabel(m.category);
 const STAGE_UK = { decode: "декодування", detection: "детекція", extraction: "вирізання", embedding: "вектор", search: "пошук" };
 
 const $ = (id) => document.getElementById(id);
@@ -131,6 +143,21 @@ function fillFilters(f) {
     $("f-price-min").placeholder = `від ${Math.floor(price[0])}`;
     $("f-price-max").placeholder = `до ${Math.ceil(price[1])}`;
   }
+  $("price-field").hidden = !price;
+
+  const genders = (f.values.gender || []).filter((g) => g in GENDER_UK);
+  for (const g of Object.keys(GENDER_UK).filter((g) => genders.includes(g))) $("f-gender").add(new Option(GENDER_UK[g], g));
+  const sources = f.values.source_dataset || [];
+  const shopSources = sources.filter((s) => s in SHOP_UK);
+  for (const s of shopSources) $("f-source").add(new Option(SHOP_UK[s], s));
+  $("f-gender-wrap").hidden = genders.length < 2;
+  $("f-source-wrap").hidden = shopSources.length < 2;
+  $("shop-filters").hidden = $("f-gender-wrap").hidden && $("f-source-wrap").hidden;
+  if (isShopCatalog(sources)) {
+    $("price-label").textContent = "Ціна, ₹ (є лише в Myntra)";
+    $("catalog-note").textContent = "Справжні товари H&M і Myntra: назви, бренди, кольори й ціни — з даних магазинів. "
+      + "Посилання на сторінки товарів можуть бути вже неактуальні.";
+  }
   updateCategorySwitch();
 }
 
@@ -157,6 +184,8 @@ function currentFilters() {
   const cat = categoryFilter();
   if (cat) f.category = cat;
   if ($("f-brand").value) f.brand = $("f-brand").value;
+  if ($("f-gender").value) f.gender = $("f-gender").value;
+  if ($("f-source").value) f.source_dataset = $("f-source").value;
   const colors = [...document.querySelectorAll(".swatch.active")].map((b) => b.dataset.color);
   if (colors.length) f.color = colors;
   const lo = parseFloat($("f-price-min").value), hi = parseFloat($("f-price-max").value);
@@ -425,17 +454,17 @@ function card(h, rank) {
   const img = imageUrl(m);
   const color = m.color
     ? `<span><span class="cdot" style="background:${COLOR_CSS[m.color] || "#ccc"}"></span>${esc(COLOR_UK[m.color] || m.color)}</span>` : "<span></span>";
-  const price = m.price != null ? `<span class="price-tag">${Number(m.price).toFixed(0)} у.о.</span>` : "";
+  const price = m.price != null ? `<span class="price-tag">${money(m)}</span>` : "";
   const match = (Math.max(0, h.score) * 100).toFixed(1);
   return `<article class="card" style="animation-delay:${Math.min(rank, 12) * 30}ms" data-rank="${rank}"
-    tabindex="0" role="button" aria-label="${esc(catLabel(m.category))}, ${esc(h.product_id)}: деталі">
+    tabindex="0" role="button" aria-label="${esc(productTitle(m))}: деталі">
     <div class="pic">
       ${img ? `<img src="${img}" alt="${esc(catLabel(m.category))}" loading="lazy">` : ""}
       <span class="match" title="Косинусна подібність ${h.score.toFixed(3)}">${match}% схожість</span>
       <span class="rank">${rank}</span>
     </div>
     <div class="meta">
-      <div class="line1"><span class="title">${esc(catLabel(m.category))}</span>${price}</div>
+      <div class="line1"><span class="title" title="${esc(productTitle(m))}">${esc(productTitle(m))}</span>${price}</div>
       <div class="line2">${color}<span>${esc(m.brand || "")}</span></div>
     </div>
   </article>`;
@@ -443,10 +472,11 @@ function card(h, rank) {
 
 // --- product details (modal) --------------------------------------------------------------------
 
-const SOURCE_UK = { "lookbench/real_streetlook": "LookBench · RealStreetLook", "lookbench/noise": "LookBench · відволікаючий товар" };
+const SOURCE_UK = { hm: "H&M", myntra: "Myntra", "lookbench/real_streetlook": "LookBench · RealStreetLook", "lookbench/noise": "LookBench · відволікаючий товар" };
 const KNOWN_FIELDS = new Set(["category", "category_raw", "color", "color_source", "brand", "price", "material", "style",
   "attributes", "source_dataset", "matchable", "detection_found", "item_extracted", "detection_class", "embedding_model",
-  "image_url", "synthetic", "synthetic_fields"]);
+  "image_url", "synthetic", "synthetic_fields", "title", "description", "color_name", "gender", "department", "season",
+  "usage", "price_original", "currency", "url", "brand_source"]);
 
 function openProduct(rank) {
   const h = state.results[rank - 1];
@@ -483,8 +513,12 @@ function openProduct(rank) {
     </div>
     <div class="pm-info">
       <p class="pm-kicker">${source ? esc(source) : "Товар"}</p>
-      <h3 id="pm-title">${esc(catLabel(m.category))}</h3>
-      <div class="pm-price">${m.price != null ? `${Number(m.price).toFixed(2)} у.о.` : ""}${m.brand ? `<span>${esc(m.brand)}</span>` : ""}</div>
+      <h3 id="pm-title">${esc(productTitle(m))}</h3>
+      <div class="pm-price">${money(m, 2)}${m.price_original && m.price_original > m.price
+        ? `<s>${money({ ...m, price: m.price_original }, 2)}</s>` : ""}${m.brand ? `<span>${esc(m.brand)}</span>` : ""}</div>
+      ${m.description ? `<p class="pm-desc">${esc(m.description)}</p>` : ""}
+      ${m.url ? `<a class="pm-link" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Сторінка товару в магазині ↗</a>
+        <p class="pm-link-note">Посилання з датасету — товар міг уже зникнути з продажу.</p>` : ""}
       <div class="pm-score">
         <div class="pm-score-head"><span>Схожість із запитом</span><b>${pct.toFixed(1)}%</b></div>
         <div class="bar"><i style="width:${pct}%"></i></div>
@@ -492,9 +526,13 @@ function openProduct(rank) {
       </div>
       <dl class="kvs">
         ${row("Категорія", esc(catLabel(m.category)), m.category_raw && m.category_raw !== m.category ? esc(m.category_raw) : "")}
-        ${row("Колір", color, m.color_source === "estimated" ? "оцінено за пікселями" : "")}
-        ${row("Бренд", m.brand ? esc(m.brand) : null, synthetic.has("brand") ? "згенеровано" : "")}
-        ${row("Ціна", m.price != null ? `${Number(m.price).toFixed(2)} у.о.` : null, synthetic.has("price") ? "згенеровано" : "")}
+        ${row("Колір", color, m.color_source === "estimated" ? "оцінено за пікселями" : m.color_name ? esc(m.color_name) : "")}
+        ${row("Бренд", m.brand ? esc(m.brand) : null, synthetic.has("brand") ? "згенеровано" : m.brand_source === "title" ? "з назви товару" : "")}
+        ${row("Ціна", m.price != null ? money(m, 2) : null, synthetic.has("price") ? "згенеровано" : "")}
+        ${row("Для кого", m.gender ? esc(GENDER_UK[m.gender] || m.gender) : null)}
+        ${row("Відділ", m.department ? esc(m.department) : null)}
+        ${row("Сезон", m.season ? esc(m.season) : null)}
+        ${row("Призначення", m.usage ? esc(m.usage) : null)}
         ${row("Матеріал", m.material ? esc(m.material) : null)}
         ${row("Стиль", m.style ? esc(m.style) : null)}
         ${row("Атрибути", attrs)}
@@ -558,6 +596,8 @@ function init() {
   $("search").onclick = search;
   $("reset").onclick = () => {
     $("f-brand").value = "";
+    $("f-gender").value = "";
+    $("f-source").value = "";
     $("f-price-min").value = "";
     $("f-price-max").value = "";
     $("same-cat").checked = true;
