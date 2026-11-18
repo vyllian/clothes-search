@@ -48,7 +48,7 @@ const GROUP_UK = { upper: "речі для верху", lower: "речі для 
 const STAGE_UK = { decode: "декодування", detection: "детекція", extraction: "вирізання", embedding: "вектор", search: "пошук" };
 
 const $ = (id) => document.getElementById(id);
-const state = { file: null, imageId: null, imageSize: null, items: [], selected: null, busy: false, catalogCategories: new Set() };
+const state = { results: [], file: null, imageId: null, imageSize: null, items: [], selected: null, busy: false, catalogCategories: new Set() };
 
 const catLabel = (c) => CATEGORY_UK[c] || (c ? c[0].toUpperCase() + c.slice(1) : "—");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -303,12 +303,13 @@ async function search() {
   if (state.busy || !state.imageId) return;
   state.busy = true;
   $("search").disabled = true;
-  await enterResults(() => showSkeleton(parseInt($("k").value, 10)));
+  const k = resultCount();
+  await enterResults(() => showSkeleton(k));
   const send = () => {
     const form = new FormData();
     form.append("image_id", state.imageId);
     form.append("item_id", state.selected ?? "full");
-    form.append("k", $("k").value);
+    form.append("k", String(k));
     const filters = currentFilters();
     if (Object.keys(filters).length) form.append("filters", JSON.stringify(filters));
     return api("/search", { method: "POST", body: form });
@@ -390,6 +391,17 @@ function message(text, error = false) {
   m.querySelector("p").textContent = text;
 }
 
+// Number of results: whole number within the input's [min, max]; an empty or invalid value -> default.
+function resultCount() {
+  const el = $("k");
+  const min = Number(el.min) || 1, max = Number(el.max) || 100;
+  let v = Math.round(Number(el.value));
+  if (!Number.isFinite(v) || el.value === "") v = Number(el.defaultValue) || 5;
+  v = Math.min(max, Math.max(min, v));
+  el.value = v;
+  return v;
+}
+
 function showResults(r) {
   const it = selectedItem();
   $("results-title").innerHTML = `${r.results.length} схожих <em>— ${esc(it ? itemLabel(it).toLowerCase() : "усе фото")}</em>`;
@@ -402,17 +414,21 @@ function showResults(r) {
     return message("Нічого не знайдено. Спробуйте послабити фільтри.");
   }
   message("");
+  state.results = r.results;
   $("grid").innerHTML = r.results.map((h, i) => card(h, i + 1)).join("");
 }
 
+const imageUrl = (m) => (m.image_url ? `/images/${m.image_url.split("/").map(encodeURIComponent).join("/")}` : "");
+
 function card(h, rank) {
   const m = h.metadata || {};
-  const img = m.image_url ? `/images/${m.image_url.split("/").map(encodeURIComponent).join("/")}` : "";
+  const img = imageUrl(m);
   const color = m.color
     ? `<span><span class="cdot" style="background:${COLOR_CSS[m.color] || "#ccc"}"></span>${esc(COLOR_UK[m.color] || m.color)}</span>` : "<span></span>";
   const price = m.price != null ? `<span class="price-tag">${Number(m.price).toFixed(0)} у.о.</span>` : "";
   const match = (Math.max(0, h.score) * 100).toFixed(1);
-  return `<article class="card" style="animation-delay:${Math.min(rank, 12) * 30}ms">
+  return `<article class="card" style="animation-delay:${Math.min(rank, 12) * 30}ms" data-rank="${rank}"
+    tabindex="0" role="button" aria-label="${esc(catLabel(m.category))}, ${esc(h.product_id)}: деталі">
     <div class="pic">
       ${img ? `<img src="${img}" alt="${esc(catLabel(m.category))}" loading="lazy">` : ""}
       <span class="match" title="Косинусна подібність ${h.score.toFixed(3)}">${match}% схожість</span>
@@ -424,6 +440,100 @@ function card(h, rank) {
       <div class="pid" title="${esc(h.product_id)}">${esc(h.product_id)}</div>
     </div>
   </article>`;
+}
+
+// --- product details (modal) --------------------------------------------------------------------
+
+const SOURCE_UK = { "lookbench/real_streetlook": "LookBench · RealStreetLook", "lookbench/noise": "LookBench · відволікаючий товар" };
+const KNOWN_FIELDS = new Set(["category", "category_raw", "color", "color_source", "brand", "price", "material", "style",
+  "attributes", "source_dataset", "matchable", "detection_found", "item_extracted", "detection_class", "embedding_model",
+  "image_url", "synthetic", "synthetic_fields"]);
+
+function openProduct(rank) {
+  const h = state.results[rank - 1];
+  if (!h) return;
+  const m = h.metadata || {};
+  const synthetic = new Set(m.synthetic_fields || []);
+  const tag = (t) => `<span class="tagline">${t}</span>`;
+  const row = (label, value, note = "") =>
+    value == null || value === "" ? "" : `<div class="kv"><dt>${label}</dt><dd>${value}${note ? ` ${tag(note)}` : ""}</dd></div>`;
+
+  let source = null;
+  if (m.source_dataset) {
+    source = SOURCE_UK[m.source_dataset]
+      || (m.source_dataset.startsWith("deepfashion2/") ? `DeepFashion2 · ${m.source_dataset.split("/")[1]}` : m.source_dataset);
+  }
+  const pair = m.matchable === true ? "товар з парою (є фото покупців)" : m.matchable === false ? "відволікаючий товар (без пари)" : null;
+  const color = m.color
+    ? `<span class="cdot" style="background:${COLOR_CSS[m.color] || "#ccc"}"></span>${esc(COLOR_UK[m.color] || m.color)}` : null;
+  const attrs = Array.isArray(m.attributes) && m.attributes.length
+    ? `<span class="attrs">${m.attributes.map((a) => `<span class="attr">${esc(a)}</span>`).join("")}</span>` : null;
+  const extra = Object.entries(m).filter(([k, v]) => !KNOWN_FIELDS.has(k) && v != null && typeof v !== "object")
+    .map(([k, v]) => row(esc(k), esc(v))).join("");
+
+  const it = selectedItem();
+  const query = it && it.thumbnail
+    ? `<figure class="pm-query"><img src="${it.thumbnail}" alt=""><figcaption>Ваш запит<b>${esc(itemLabel(it))}</b></figcaption></figure>` : "";
+  const pct = Math.max(0, Math.min(100, h.score * 100));
+  const img = imageUrl(m);
+
+  $("pm-body").innerHTML = `
+    <div class="pm-media">
+      <div class="pm-pic">${img ? `<img src="${img}" alt="${esc(catLabel(m.category))}">` : ""}<span class="rank">${rank}</span></div>
+      ${query}
+    </div>
+    <div class="pm-info">
+      <p class="pm-kicker">${source ? esc(source) : "Товар"}</p>
+      <h3 id="pm-title">${esc(catLabel(m.category))}</h3>
+      <div class="pm-price">${m.price != null ? `${Number(m.price).toFixed(2)} у.о.` : ""}${m.brand ? `<span>${esc(m.brand)}</span>` : ""}</div>
+      <div class="pm-score">
+        <div class="pm-score-head"><span>Схожість із запитом</span><b>${pct.toFixed(1)}%</b></div>
+        <div class="bar"><i style="width:${pct}%"></i></div>
+        <small>Косинусна подібність ${h.score.toFixed(4)} · місце ${rank} з ${state.results.length}</small>
+      </div>
+      <dl class="kvs">
+        ${row("Категорія", esc(catLabel(m.category)), m.category_raw && m.category_raw !== m.category ? esc(m.category_raw) : "")}
+        ${row("Колір", color, m.color_source === "estimated" ? "оцінено за пікселями" : "")}
+        ${row("Бренд", m.brand ? esc(m.brand) : null, synthetic.has("brand") ? "згенеровано" : "")}
+        ${row("Ціна", m.price != null ? `${Number(m.price).toFixed(2)} у.о.` : null, synthetic.has("price") ? "згенеровано" : "")}
+        ${row("Матеріал", m.material ? esc(m.material) : null)}
+        ${row("Стиль", m.style ? esc(m.style) : null)}
+        ${row("Атрибути", attrs)}
+        ${row("ID товару", `<code>${esc(h.product_id)}</code>`)}
+        ${row("У каталозі", pair)}
+        ${extra}
+      </dl>
+      <details class="pm-tech">
+        <summary>Як фото проіндексовано</summary>
+        <dl class="kvs">
+          ${row("Детектор", m.detection_found === false ? "одяг не знайдено" : m.detection_class ? esc(m.detection_class) : null)}
+          ${row("Вектор з", m.item_extracted === true ? "вирізаної речі" : m.item_extracted === false ? "усього фото" : null)}
+          ${row("Модель", m.embedding_model ? esc(m.embedding_model.replace("hf-hub:", "")) : null)}
+          ${row("Файл", m.image_url ? `<code>${esc(m.image_url)}</code>` : null)}
+        </dl>
+      </details>
+    </div>`;
+  const dlg = $("product");
+  dlg.showModal();
+  dlg.querySelector(".modal-close").focus();
+}
+
+function initModal() {
+  const dlg = $("product");
+  $("grid").addEventListener("click", (e) => {
+    const c = e.target.closest(".card[data-rank]");
+    if (c) openProduct(Number(c.dataset.rank));
+  });
+  $("grid").addEventListener("keydown", (e) => {
+    const c = e.target.closest(".card[data-rank]");
+    if (c && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      openProduct(Number(c.dataset.rank));
+    }
+  });
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg || e.target.closest("[data-close]")) dlg.close(); // backdrop or the close button
+  });
 }
 
 // --- wiring ------------------------------------------------------------------------------------
@@ -454,6 +564,9 @@ function init() {
     $("same-cat").checked = true;
     document.querySelectorAll(".swatch.active").forEach((b) => { b.classList.remove("active"); b.setAttribute("aria-pressed", "false"); });
   };
+  $("k").addEventListener("change", resultCount);
+  $("k").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); resultCount(); search(); } });
+  initModal();
   loadStatus();
 }
 

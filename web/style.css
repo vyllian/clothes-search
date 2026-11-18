@@ -261,3 +261,57 @@ body:not(.has-results) .after-photo { animation: rise .4s ease both; }
 .pop-row .dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
 .pop hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0; }
 .results-head { align-items: center; }
+
+/* --- product details modal --------------------------------------------------------------------- */
+.card[data-rank] { cursor: pointer; border-radius: 14px; }
+.card[data-rank]:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; }
+.modal {
+  width: min(920px, calc(100vw - 32px)); max-height: calc(100vh - 48px); padding: 0; border: 1px solid var(--line);
+  border-radius: 22px; background: var(--surface); color: var(--text); box-shadow: 0 30px 80px rgba(0, 0, 0, .35); overflow: auto;
+}
+.modal::backdrop { background: rgba(10, 10, 10, .55); backdrop-filter: blur(4px); }
+.modal[open] { animation: modal-in .25s cubic-bezier(.2, .8, .2, 1); }
+.modal[open]::backdrop { animation: fade-in .25s ease; }
+@keyframes modal-in { from { opacity: 0; transform: translateY(14px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.modal-close {
+  position: sticky; float: right; top: 14px; margin: 14px 14px 0 0; z-index: 2; width: 38px; height: 38px; border-radius: 50%;
+  display: grid; place-items: center; border: 1px solid var(--line); background: var(--surface); cursor: pointer;
+}
+.modal-close:hover { border-color: var(--muted); }
+.modal-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 32px; padding: 28px; }
+@media (max-width: 720px) { .modal-body { grid-template-columns: 1fr; gap: 20px; padding: 18px; } }
+.pm-media { display: grid; gap: 14px; align-content: start; }
+.pm-pic { position: relative; border-radius: 16px; overflow: hidden; background: var(--sunk); aspect-ratio: 3 / 4; }
+.pm-pic img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.pm-pic .rank {
+  position: absolute; left: 12px; top: 12px; min-width: 30px; height: 30px; padding: 0 9px; border-radius: 999px; display: grid;
+  place-items: center; font: italic 400 18px/1 var(--serif); background: rgba(17, 17, 17, .78); color: #fff;
+}
+.pm-query { display: flex; align-items: center; gap: 12px; margin: 0; padding: 10px; border: 1px dashed var(--line); border-radius: 14px; }
+.pm-query img { width: 56px; height: 56px; border-radius: 10px; object-fit: contain; background: #fff; }
+.pm-query figcaption { display: grid; font-size: 12px; color: var(--muted); }
+.pm-query figcaption b { color: var(--text); font-weight: 500; font-size: 13px; }
+.pm-info { min-width: 0; padding-top: 6px; }
+.pm-kicker { margin: 0 0 6px; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.pm-info h3 { margin: 0; font: 400 38px/1.05 var(--serif); }
+.pm-price { display: flex; align-items: baseline; gap: 12px; margin: 10px 0 20px; font-size: 20px; font-weight: 600; }
+.pm-price span { font-size: 14px; font-weight: 400; color: var(--muted); }
+.pm-score { padding: 14px 16px; border-radius: 14px; background: var(--sunk); margin-bottom: 18px; }
+.pm-score-head { display: flex; justify-content: space-between; font-size: 13px; }
+.pm-score-head b { font-weight: 600; }
+.pm-score .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin: 10px 0 8px; }
+.pm-score .bar i { display: block; height: 100%; background: var(--accent); border-radius: 3px; }
+.pm-score small { color: var(--muted); font-size: 11.5px; }
+.kvs { margin: 0; display: grid; }
+.kv { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.kv dt { color: var(--muted); }
+.kv dd { margin: 0; overflow-wrap: anywhere; }
+.kv code { font-size: 12px; background: var(--sunk); padding: 1px 6px; border-radius: 6px; }
+.tagline { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11px; color: var(--muted); border: 1px solid var(--line); }
+.attrs { display: flex; flex-wrap: wrap; gap: 6px; }
+.attr { padding: 2px 9px; border-radius: 999px; background: var(--sunk); font-size: 12px; }
+.pm-tech { margin-top: 14px; }
+.pm-tech summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 6px 0; }
+.pm-tech summary:hover { color: var(--text); }
+#k { -moz-appearance: textfield; }

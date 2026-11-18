@@ -141,11 +141,13 @@ the time per stage.
 - The category is taken from the chosen item: a switch "only <category>" restricts the search to it (on
   by default). If the catalog has no such label (the detector says *shirt*, the DeepFashion2 catalog says
   *t-shirt*), the catalog categories of the same body zone (upper / lower / full body) are used.
-- Other filters: colors, brand, price range, number of results; their values come from `GET /filters`,
+- Other filters: colors, brand, price range, number of results (input, default 5); their values come from `GET /filters`,
   so the page works with any collection.
 - Products listed twice in a dataset with the same photo (LookBench: 801 images shared by 580 products)
   are shown once (`search.collapse_duplicates`, cosine ≥ 0.995 between the best images); the evaluation
   scripts disable this to score the dataset's own product ids.
+- Clicking a result opens its details (all catalog metadata, which fields are generated or estimated,
+  similarity, how the photo was indexed) next to the query item.
 - An expired `image_id` is detected again transparently; the page is served with `Cache-Control: no-cache`.
 - Only public endpoints are used; the admin API is not exposed in the UI.
 
