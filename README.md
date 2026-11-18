@@ -6,7 +6,8 @@ with background removal, embedded with Marqo-FashionSigLIP, and matched against 
 catalog in Qdrant (HNSW, dot product on L2-normalized vectors) with optional metadata filters.
 The store is simulated: the catalog is built from the public LookBench dataset.
 
-> Status: stages 1–6 done (pipeline, catalog import, filtered search, REST API, evaluation and benchmarks).
+> Status: stages 1–6 done (pipeline, catalog import, filtered search, REST API, evaluation and benchmarks),
+> fine-tuning on DeepFashion2 and the final evaluation on two datasets done.
 > Web UI (PoC) — done: http://localhost:8000/ui/ (see [Web UI](#web-ui-poc)).
 
 ## Layout
@@ -165,9 +166,10 @@ Results on this laptop (Ryzen 5 7430U, CPU only), catalog 7 267 products / 9 391
 | FashionSigLIP + YOLOv8n-seg Fashionpedia | user_choice | 32.1 | 50.9 [47.7–54.3] | 56.1 | 0.400 |
 | CLIP ViT-B/16 (baseline), no detector | full_image | 16.6 | 29.6 [26.6–32.6] | 33.6 | 0.221 |
 
-- The target Recall@5 ≥ 0.70 is **not met** on LookBench (street photo -> studio product photo with
-  6 361 distractors); even the annotated box gives 0.571, so the limit is the cross-domain embedding,
-  not the detector. The sample was not tuned.
+- With the base model the target Recall@5 ≥ 0.70 is **not met** on LookBench (street photo -> studio product
+  photo with 6 361 distractors); even the annotated box gives 0.571, so the limit is the cross-domain
+  embedding, not the detector. The sample was not tuned. Fine-tuning: see
+  [Fine-tuning and final results](#fine-tuning-and-final-results-2-models--2-datasets).
 - The two-step flow improves R@5 by +22.7 pp over the automatic item choice.
 - Approximate search (HNSW) loses nothing measurable against exact search.
 - Reproducibility: a repeated run of 100 queries gives 0.00% difference (requirement ±5%).
@@ -205,6 +207,65 @@ At 1M vectors (d = 768) upload + indexing took ~11 min on the laptop (raw vector
 around 10 ms, i.e. a negligible part of the ~0.45 s request. The "real embeddings + noise" vectors are
 ~100 noisy copies of each of the 9 391 catalog vectors, so their recall is optimistic; uniform random
 vectors are the pessimistic bound.
+
+## Fine-tuning and final results (2 models × 2 datasets)
+
+The image encoder of Marqo-FashionSigLIP was fine-tuned on DeepFashion2 **train** consumer/shop pairs
+(Kaggle GPU, [training/README.md](training/README.md)): last 4 ViT blocks + head, AdamW lr 1e-5, batch 128,
+3 epochs (~14 min in total), symmetric contrastive (InfoNCE) loss, 5% of products held out. Both models are
+then evaluated with the **full pipeline** (YOLOv8s-seg → cut-out → embedding → Qdrant) on two datasets
+the model was not trained on:
+
+- **DeepFashion2 validation**: catalog 18 029 shop products / 36 827 images (13 088 shop items without a
+  consumer pair kept as distractors); 2 000 consumer queries, a seeded random sample of 12 377 (`--sample 2000`, seed 42).
+- **LookBench RealStreetLook, test split**: 611 street-photo queries, catalog 7 267 products / 9 391 images
+  (generalization test: different shops, photo style and categories, e.g. coats and shoes).
+
+Two-step flow (the user picks the item), Recall by product, 95% bootstrap CI for R@5:
+
+| Dataset | Model | R@1 | R@5 [95% CI] | R@10 | mAP@10 |
+|---|---|---|---|---|---|
+| DeepFashion2 | base | 33.4 | 51.3 [49.1–53.5] | 57.9 | 0.414 |
+| DeepFashion2 | **fine-tuned** | **50.9** | **71.6** [69.7–73.6] | **76.3** | **0.598** |
+| LookBench test | base | 36.0 | 55.6 [51.6–59.6] | 61.4 | 0.446 |
+| LookBench test | **fine-tuned** | **38.6** | **62.4** [58.8–66.1] | **67.1** | **0.488** |
+
+All modes, R@5 (base → fine-tuned):
+
+| Mode | DeepFashion2 | LookBench test |
+|---|---|---|
+| auto (detector picks the item) | 45.0 → 61.5 | 32.2 → 37.0 |
+| user_choice (two-step) | 51.3 → 71.6 | 55.6 → 62.4 |
+| gt_box (annotated box, detector upper bound) | 52.1 → 72.5 | 58.3 → 65.0 |
+| full_image (no detector) | 50.7 → 68.6 | 45.7 → 55.0 |
+
+- **Requirement R@5 ≥ 0.70**: met on DeepFashion2 with the fine-tuned model (0.716; the lower CI bound
+  0.697 touches the threshold), not met on LookBench (0.624), where the gain (+6.8 pp) shows that the
+  model generalizes beyond DeepFashion2, but street photo → studio product photo remains harder.
+- Per category (DeepFashion2, R@5): every category improves, e.g. dress 46.6 → 71.6, skirt 33.1 → 55.2,
+  jacket 46.6 → 72.7; pants stay the weakest (30.6 → 43.3). On LookBench shoes drop 44.1 → 26.5 (n = 34):
+  DeepFashion2 has no footwear, so fine-tuning narrows the model there.
+- Held-out evaluation during training gave R@5 69.0 → 89.9. It is higher than above because it uses
+  annotated cut-outs on both sides and a gallery of 921 products from the train split; the base model
+  drops by the same amount (69.0 → 51.3), i.e. the difference is the harder benchmark, not the model.
+- **Failed first attempt (kept as a documented experiment)**: the SigLIP sigmoid loss with the model's own
+  temperature/bias collapsed the embedding space (held-out R@5 69.0 → 27.9 after one epoch, held-out loss
+  ≈ 6 860). Marqo-FashionSigLIP has `logit_bias = 0` and `logit_scale ≈ 92` (trained with a softmax-type
+  GCL loss), so every negative pair produces a huge loss. Switching to the symmetric contrastive loss fixed it.
+- Latency of the query vector (detection + cut-out + embedding) is unchanged: median 0.38 s vs 0.35 s.
+
+Cut-out quality (`scripts/cutout_quality.py`, 600 shop + 600 consumer items vs DeepFashion2 annotations):
+the detector finds the annotated item (box IoU ≥ 0.5) on 95.5% of catalog photos (3.2% indexed as the
+whole photo, 1.3% another item) and 96.5% of queries, with median mask IoU 0.90 / 0.93; in one-step mode
+it picks another item in 19.5% of queries. The cut-out therefore costs ≈ 1 pp of R@5 (gt_box vs
+user_choice); the main loss in one-step mode is the choice of the item, which the two-step flow removes.
+
+```powershell
+uv run python -m scripts.evaluate --split test --systems "fashionsiglip+yolov8s-df2" "fashionsiglip-ft-df2+yolov8s-df2" --out results/eval_lookbench_test
+$env:CS_CATALOG__DATA_DIR = "data/deepfashion2"
+uv run python -m scripts.evaluate --sample 2000 --collection-prefix df2_ --systems "fashionsiglip+yolov8s-df2" "fashionsiglip-ft-df2+yolov8s-df2" --out results/eval_df2
+uv run python -m scripts.cutout_quality --n 600                # -> results/cutout_quality/
+```
 
 ## Tests
 

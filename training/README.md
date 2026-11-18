@@ -70,7 +70,8 @@ uv run python -m scripts.import_catalog index --recreate
 $env:CS_CATALOG__DATA_DIR = "data/deepfashion2"; $env:CS_QDRANT__COLLECTION = "df2_products_ft"
 uv run python -m scripts.import_catalog index --recreate
 Remove-Item Env:CS_EMBEDDING__FINETUNED_WEIGHTS, Env:CS_QDRANT__COLLECTION, Env:CS_CATALOG__DATA_DIR
-uv run python -m scripts.evaluate --split test                 # LookBench: base vs fine-tuned
+$sys = "fashionsiglip+yolov8s-df2", "fashionsiglip-ft-df2+yolov8s-df2"
+uv run python -m scripts.evaluate --split test --systems $sys --out results/eval_lookbench_test   # LookBench
 $env:CS_CATALOG__DATA_DIR = "data/deepfashion2"
-uv run python -m scripts.evaluate --collection-prefix df2_ --out results/eval_df2
+uv run python -m scripts.evaluate --sample 2000 --collection-prefix df2_ --systems $sys --out results/eval_df2
 ```
