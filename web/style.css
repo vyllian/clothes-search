@@ -240,3 +240,24 @@ body:not(.has-results) .after-photo { animation: rise .4s ease both; }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
 }
+
+/* --- info icons: service status and timings are shown on hover / focus / tap ------------------- */
+.info { position: relative; display: inline-flex; }
+.info-btn {
+  position: relative; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 50%;
+  border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: help; transition: color .15s, border-color .15s;
+}
+.info-btn:hover, .info:focus-within .info-btn { color: var(--text); border-color: var(--muted); }
+.info-btn .dot { position: absolute; right: -1px; top: -1px; width: 9px; height: 9px; border: 2px solid var(--bg); box-sizing: content-box; }
+.pop {
+  position: absolute; right: 0; top: calc(100% + 10px); z-index: 30; width: max-content; max-width: min(320px, calc(100vw - 32px));
+  display: grid; gap: 8px; padding: 14px 16px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, .18); font-size: 12.5px; color: var(--muted);
+  opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .15s, transform .15s, visibility .15s;
+}
+.info:hover .pop, .info:focus-within .pop { opacity: 1; visibility: visible; transform: none; }
+.pop-row { display: flex; justify-content: space-between; gap: 18px; }
+.pop-row b { color: var(--text); font-weight: 500; }
+.pop-row .dot { display: inline-block; margin-right: 6px; vertical-align: 1px; }
+.pop hr { border: 0; border-top: 1px solid var(--line); margin: 2px 0; }
+.results-head { align-items: center; }

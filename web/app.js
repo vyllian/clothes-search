@@ -52,6 +52,7 @@ const state = { file: null, imageId: null, imageSize: null, items: [], selected:
 
 const catLabel = (c) => CATEGORY_UK[c] || (c ? c[0].toUpperCase() + c.slice(1) : "—");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+const cap = (t) => t.charAt(0).toUpperCase() + t.slice(1);
 const area = ([x1, y1, x2, y2]) => (x2 - x1) * (y2 - y1);
 const selectedItem = () => state.items.find((it) => String(it.item_id) === state.selected) || null;
 
@@ -82,23 +83,26 @@ function toast(text) {
 // --- service status and filter options ---------------------------------------------------------
 
 async function loadStatus() {
-  const el = $("status");
-  const pills = [];
+  const row = (k, v) => `<div class="pop-row"><span>${k}</span><b>${v}</b></div>`;
+  const rows = [];
+  let ok = false;
   try {
     const h = await (await fetch("/health")).json();
     const q = h.components.qdrant;
-    const ok = h.status === "ok";
-    pills.push(`<span class="pill"><span class="dot ${ok ? "ok" : "bad"}"></span>${ok ? "Онлайн" : "Обмежено"}</span>`);
-    pills.push(`<span class="pill">каталог <b>${esc(q.collection)}</b>${q.points != null ? ` · ${q.points.toLocaleString("uk-UA")} фото` : ""}</span>`);
+    ok = h.status === "ok";
+    rows.push(`<div class="pop-row"><span><span class="dot ${ok ? "ok" : "bad"}"></span>Сервіс</span><b>${ok ? "онлайн" : "обмежено"}</b></div>`);
+    rows.push(row("Каталог", esc(q.collection)));
+    if (q.points != null) rows.push(row("Фото в індексі", q.points.toLocaleString("uk-UA")));
   } catch {
-    pills.push(`<span class="pill"><span class="dot bad"></span>Сервіс недоступний</span>`);
+    rows.push(`<div class="pop-row"><span><span class="dot bad"></span>Сервіс</span><b>недоступний</b></div>`);
   }
   try {
     const f = await api("/filters");
-    pills.push(`<span class="pill">модель <b>${f.finetuned_weights ? "донавчена" : "базова"}</b></span>`);
+    rows.push(row("Модель", f.finetuned_weights ? "донавчена" : "базова"));
     fillFilters(f);
   } catch { /* filters stay empty */ }
-  el.innerHTML = pills.join("");
+  $("status").innerHTML = rows.join("");
+  $("status-dot").className = `dot ${ok ? "ok" : "bad"}`;
 }
 
 function fillFilters(f) {
@@ -299,7 +303,7 @@ async function search() {
   if (state.busy || !state.imageId) return;
   state.busy = true;
   $("search").disabled = true;
-  enterResults(() => showSkeleton(parseInt($("k").value, 10)));
+  await enterResults(() => showSkeleton(parseInt($("k").value, 10)));
   const send = () => {
     const form = new FormData();
     form.append("image_id", state.imageId);
@@ -332,24 +336,49 @@ async function search() {
 
 // First search: the centred upload column becomes the sidebar, animated with the View Transitions API
 // where the browser supports it (Chrome/Edge), otherwise switched instantly.
+// Resolves once the new layout is applied, so the request is sent only after the skeleton is shown
+// (otherwise a late transition callback could overwrite results that arrived first).
 function enterResults(render) {
-  if (document.body.classList.contains("has-results")) return render();
+  if (document.body.classList.contains("has-results")) {
+    render();
+    return Promise.resolve();
+  }
+  let applied = false;
   const apply = () => {
+    if (applied) return;
+    applied = true;
     document.body.classList.add("has-results");
     render();
     window.scrollTo({ top: 0 });
   };
-  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const done = document.startViewTransition && !reduced ? document.startViewTransition(apply).finished : (apply(), Promise.resolve());
-  done.finally(() => {
+  const after = () => {
     drawBoxes();
     if (window.innerWidth <= 920) document.querySelector(".results").scrollIntoView({ behavior: "smooth" });
-  });
+  };
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (!document.startViewTransition || reduced || document.hidden) {
+    apply();
+    after();
+    return Promise.resolve();
+  }
+  const t = document.startViewTransition(apply);
+  t.finished.finally(after);
+  // The callback waits for the next rendered frame; a page that is not being painted (background
+  // tab, hidden pane) would never get it, so after 400 ms switch without the animation.
+  const fallback = new Promise((resolve) => setTimeout(() => {
+    if (!applied) {
+      t.skipTransition();
+      apply();
+      after();
+    }
+    resolve();
+  }, 400));
+  return Promise.race([t.updateCallbackDone.catch(() => {}), fallback]);
 }
 
 function showSkeleton(n) {
   message("");
-  $("timing").innerHTML = "";
+  $("timing-info").hidden = true;
   $("grid").innerHTML = Array.from({ length: Math.min(n, 12) },
     () => `<div class="card skeleton"><div class="pic"></div><div class="meta"><span></span><span></span></div></div>`).join("");
 }
@@ -365,8 +394,9 @@ function showResults(r) {
   const it = selectedItem();
   $("results-title").innerHTML = `${r.results.length} схожих <em>— ${esc(it ? itemLabel(it).toLowerCase() : "усе фото")}</em>`;
   const stages = Object.entries(r.timings_ms || {}).filter(([, v]) => v >= 1)
-    .map(([k, v]) => `<span class="pill">${STAGE_UK[k] || k} ${Math.round(v)} мс</span>`).join("");
-  $("timing").innerHTML = `<span class="pill">усього <b>${Math.round(r.processing_time_ms)} мс</b></span>${stages}`;
+    .map(([k, v]) => `<div class="pop-row"><span>${cap(STAGE_UK[k] || k)}</span><b>${Math.round(v)} мс</b></div>`).join("");
+  $("timing").innerHTML = `<div class="pop-row"><span>Усього</span><b>${Math.round(r.processing_time_ms)} мс</b></div>${stages ? "<hr>" + stages : ""}`;
+  $("timing-info").hidden = false;
   if (!r.results.length) {
     $("grid").innerHTML = "";
     return message("Нічого не знайдено. Спробуйте послабити фільтри.");
