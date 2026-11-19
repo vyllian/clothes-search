@@ -154,9 +154,10 @@ function fillFilters(f) {
   $("f-source-wrap").hidden = shopSources.length < 2;
   $("shop-filters").hidden = $("f-gender-wrap").hidden && $("f-source-wrap").hidden;
   if (isShopCatalog(sources)) {
-    $("price-label").textContent = "Ціна, ₹ (є лише в Myntra)";
-    $("catalog-note").textContent = "Справжні товари H&M і Myntra: назви, бренди, кольори й ціни — з даних магазинів. "
-      + "Посилання на сторінки товарів можуть бути вже неактуальні.";
+    const shops = shopSources.map((x) => SHOP_UK[x]).join(" і ");
+    $("price-label").textContent = shopSources.includes("hm") ? "Ціна, ₹ (є лише в Myntra)" : "Ціна, ₹";
+    $("catalog-note").textContent = `Справжні товари ${shops}: назви, бренди й кольори${price ? ", ціни" : ""} — з даних `
+      + `магазин${shopSources.length > 1 ? "ів" : "у"}${price ? "" : " (цін у датасеті немає)"}. Посилання на сторінки товарів можуть бути вже неактуальні.`;
   }
   updateCategorySwitch();
 }
