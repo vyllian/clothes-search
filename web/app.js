@@ -578,9 +578,14 @@ function initModal() {
 
 function init() {
   const drop = $("drop"), input = $("file");
-  input.onchange = () => setFile(input.files[0]);
+  input.onchange = () => {
+    setFile(input.files[0]);
+    input.value = ""; // choosing the same file again still fires "change"
+  };
   drop.addEventListener("click", (e) => {
-    if (drop.classList.contains("has-image")) e.preventDefault(); // clicks on the photo select boxes
+    // Clicks on the photo select boxes; the input's own click (from "Інше фото") bubbles here too and
+    // must not be cancelled, or the file dialog never opens.
+    if (drop.classList.contains("has-image") && e.target !== input) e.preventDefault();
   });
   drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
   ["dragenter", "dragover"].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add("over"); }));
