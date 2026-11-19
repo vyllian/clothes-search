@@ -167,6 +167,10 @@ competition prices are scaled, so H&M products have none. Nothing is generated (
 There are no consumer photos with known matches for these shops, so this catalog is for the demo only;
 retrieval quality is measured on DeepFashion2 and LookBench.
 
+The demo collection `shops_ft` holds **H&M only** (73,098 products); Myntra was indexed once and then
+left out of the demo. Myntra support stays in `prepare-shops`: it is used when `--myntra` is given or
+`styles.csv` is found under `--search-root`.
+
 Embedding ~90k images on the laptop CPU would take 12-15 h, so it runs on a Kaggle GPU
 ([training/kaggle_shops.ipynb](training/kaggle_shops.ipynb), ~1-1.5 h): `prepare-shops` builds the catalog
 (images resized to 512 px), `index --export-dir` runs the same pipeline (detector -> cut-out -> fine-tuned
